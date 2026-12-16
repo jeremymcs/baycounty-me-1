@@ -2,6 +2,7 @@
 // out to the file's own total. Pure functions.
 const crypto = require('crypto');
 const {SHAPES} = require('./detect');
+const {requireSecret} = require('../_env');
 
 // "$1,234.56", "(1,234.56)", "1,234.56-", "-", "" -> number or null.
 function money(v) {
@@ -67,14 +68,26 @@ const SUFFIX = /\b(INCORPORATED|INC|LLC|L L C|LLP|LTD|CO|CORP|CORPORATION|COMPAN
 const payeeKey = s => (s ? String(s).toUpperCase().replace(/&/g, ' AND ').replace(/[^A-Z0-9 ]+/g, ' ').replace(SUFFIX, ' ').replace(/\s+/g, ' ').trim() || null : null);
 
 // Bank account numbers are never stored. Label = last 4 digits; hash = HMAC so the same account matches across files.
-const hashSecret = () => process.env.FINANCE_HASH_SECRET || process.env.ALERTS_SECRET || 'baycounty.me-finance';
-function maskAccount(v) {
+const hashSecret = () => requireSecret('FINANCE_HASH_SECRET');
+function accountParts(v) {
   const s = text(v, 80);
-  if (!s) return {label: null, hash: null};
+  if (!s) return null;
   const digits = s.replace(/\D/g, '');
   const base = digits.length >= 4 ? digits : s.toLowerCase();
   const label = digits.length >= 6 ? `…${digits.slice(-4)}` : s.replace(/\d(?=\d{4})/g, '•');
-  return {label, hash: crypto.createHmac('sha256', hashSecret()).update(base).digest('hex').slice(0, 24)};
+  return {label, base};
+}
+function maskAccount(v) {
+  const p = accountParts(v);
+  if (!p) return {label: null, hash: null};
+  return {label: p.label, hash: crypto.createHmac('sha256', hashSecret()).update(p.base).digest('hex').slice(0, 24)};
+}
+function legacyAccountHashes(v) {
+  const p = accountParts(v);
+  if (!p) return [];
+  const prev = String(process.env.FINANCE_HASH_SECRET_PREVIOUS || '').trim();
+  if (!prev) return [];
+  return [crypto.createHmac('sha256', prev).update(p.base).digest('hex').slice(0, 24)];
 }
 
 // Total rows: the word "total" in a text cell. "Grand total" or the last total row is the printed file total.
@@ -205,4 +218,4 @@ function normalize(shape, rows, det, opts = {}) {
 // Fiscal year for a date when the year starts in fyStartMonth (10 = October): Oct 1, 2025 -> FY2026.
 const fiscalYear = (d, fyStartMonth = 10) => { const y = +d.slice(0, 4), m = +d.slice(5, 7); return fyStartMonth > 1 && m >= fyStartMonth ? y + 1 : y; };
 
-module.exports = {money, date, text, payeeKey, maskAccount, isTotalRow, totalKind, normalize, toRecord, fiscalYear, round2};
+module.exports = {money, date, text, payeeKey, maskAccount, legacyAccountHashes, isTotalRow, totalKind, normalize, toRecord, fiscalYear, round2};

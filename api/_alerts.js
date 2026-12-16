@@ -1,6 +1,7 @@
 // Shared helpers for BayCounty.me email alerts (files starting with _ are not routes).
 const crypto = require('crypto');
 const ui = require('./_email_ui');
+const {requireSecret, readKeyRing} = require('./_env');
 const GOVS = {
   county: ['Bay County', 'c9e0b24b-617a-40ee-842f-0c89112299e9'],
   schools: ['Bay District Schools', '29f40586-260f-45fa-9c47-5a703bc5bb75'],
@@ -20,18 +21,26 @@ const LISTS = {week: WEEKLY, ...GOVS};
 const FROM = process.env.ALERTS_FROM || 'BayCounty.me <hello@baycounty.me>';
 const SITE = 'https://baycounty.me';
 const b64 = s => Buffer.from(s).toString('base64url');
-const sign = s => crypto.createHmac('sha256', process.env.ALERTS_SECRET || '').update(s).digest('base64url');
+const sign = s => crypto.createHmac('sha256', requireSecret('ALERTS_SECRET')).update(s).digest('base64url');
+function verifyTokenSig(payload, sig) {
+  return readKeyRing('ALERTS_SECRET', 'ALERTS_SECRET_PREVIOUS', 'ALERTS_SECRET_PREVIOUS_UNTIL').verifyHmac(payload, sig, 'base64url');
+}
 function makeToken(email, govs, extra = {}) { const body = b64(JSON.stringify({...extra, e: email, g: govs, t: Date.now()})); return body + '.' + sign(body); }
 function readToken(tok) {
-  const [body, sig] = String(tok || '').split('.');
-  if (!body || !sig || !process.env.ALERTS_SECRET) return null;
-  const want = sign(body);
-  if (want.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig))) return null;
+  const parts = String(tok || '').split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig || !verifyTokenSig(body, sig)) return null;
   try { const p = JSON.parse(Buffer.from(body, 'base64url').toString()); return Date.now() - p.t < 7 * 864e5 ? p : null; } catch (e) { return null; }
 }
 async function resend(path, method, body, key) {
   if (path === '/emails' && method === 'POST' && body) body = finishEmail(body);
-  const r = await fetch('https://api.resend.com' + path, {method, headers: {Authorization: `Bearer ${key}`, 'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined});
+  const r = await fetch('https://api.resend.com' + path, {
+    method,
+    headers: {Authorization: `Bearer ${key}`, 'Content-Type': 'application/json'},
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(8000),
+  });
   let j = null; try { j = await r.json(); } catch (e) {}
   return {ok: r.ok, status: r.status, body: j};
 }
@@ -75,7 +84,7 @@ function sameOrigin(req) {
 // isn't configured or the migration isn't applied, falls back to a per-instance memory map (best effort only:
 // each Vercel instance keeps its own, and it resets when the instance is recycled).
 const COOLDOWN_MIN = 10;
-const emailHash = email => crypto.createHmac('sha256', 'bcm-email-v1:' + (process.env.ALERTS_SECRET || '')).update(String(email).toLowerCase()).digest('hex').slice(0, 32);
+const emailHash = email => crypto.createHmac('sha256', 'bcm-email-v1:' + requireSecret('ALERTS_SECRET')).update(String(email).toLowerCase()).digest('hex').slice(0, 32);
 const memSends = new Map();
 async function claimConfirmSend(email) {
   const h = emailHash(email);
@@ -92,10 +101,10 @@ async function claimConfirmSend(email) {
 // Signed link for managing preferences (no expiry, but tied to the address and the secret). Kind 'prefs'.
 function prefsToken(email) { const body = b64(JSON.stringify({k: 'prefs', e: String(email).toLowerCase()})); return body + '.' + sign('prefs.' + body); }
 function readPrefsToken(tok) {
-  const [body, sig] = String(tok || '').split('.');
-  if (!body || !sig || !process.env.ALERTS_SECRET) return null;
-  const want = sign('prefs.' + body);
-  if (want.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig))) return null;
+  const parts = String(tok || '').split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig || !verifyTokenSig('prefs.' + body, sig)) return null;
   try { const p = JSON.parse(Buffer.from(body, 'base64url').toString()); return p.k === 'prefs' && p.e ? p : null; } catch (e) { return null; }
 }
 const prefsUrl = email => `${SITE}/alerts/manage?t=${prefsToken(email)}`;

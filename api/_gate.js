@@ -5,8 +5,9 @@
 // If the database can't be reached the API stays up with a per-instance limit and nothing is logged.
 const crypto = require('crypto');
 const {q} = require('./_db');
+const {requireSecret} = require('./_env');
 
-const derive = label => crypto.createHmac('sha256', process.env.ALERTS_SECRET || 'baycounty.me').update(label).digest();
+const derive = label => crypto.createHmac('sha256', requireSecret('ALERTS_SECRET')).update(label).digest();
 const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
 // Caller IP. Prefer headers Vercel sets itself (x-real-ip, x-vercel-forwarded-for), which a client can't spoof.
 // The first x-forwarded-for entry is whatever the client sent, so it's only a last resort (e.g. local dev).
@@ -41,10 +42,14 @@ const MESSAGES = {
   daily_quota: 'This key has used its daily request allowance. It resets at midnight Central time.',
 };
 
+const FALLBACK_MAX = 5000;
 const fallback = new Map();
 function memLimit(h) {
   const now = Date.now(), rec = (fallback.get(h) || []).filter(t => now - t < 60e3);
-  rec.push(now); fallback.set(h, rec);
+  rec.push(now);
+  if (fallback.has(h)) fallback.delete(h);
+  fallback.set(h, rec);
+  while (fallback.size > FALLBACK_MAX) fallback.delete(fallback.keys().next().value);
   return rec.length > 120 ? {ok: false, status: 429, reason: 'rate_limited', retry_after: 60} : {ok: true};
 }
 
@@ -100,4 +105,4 @@ function instrument(res, ctx, info) {
   }
 }
 
-module.exports = {gate, instrument, cleanQuery, sha256, derive, MESSAGES, ipOf, ipHash};
+module.exports = {gate, instrument, cleanQuery, sha256, derive, MESSAGES, ipOf, ipHash, memLimit, fallback, FALLBACK_MAX};

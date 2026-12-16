@@ -2,4 +2,5 @@
 <!-- The My home sign-in token stays on this phone: it isn't copied to backups. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="account.xml" />
+    <exclude domain="sharedpref" path="account_secure.xml" />
 </full-backup-content>

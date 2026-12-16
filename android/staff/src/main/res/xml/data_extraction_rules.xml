@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The staff session token stays on this phone: it isn't copied to backups or to a new phone. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="staff_session.xml" />
+        <exclude domain="sharedpref" path="staff_session_secure.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="staff_session.xml" />
+        <exclude domain="sharedpref" path="staff_session_secure.xml" />
+    </device-transfer>
+</data-extraction-rules>

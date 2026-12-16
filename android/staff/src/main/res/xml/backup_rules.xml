@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The staff session token stays on this phone: it isn't copied to backups. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="staff_session.xml" />
+    <exclude domain="sharedpref" path="staff_session_secure.xml" />
+</full-backup-content>

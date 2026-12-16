@@ -1,11 +1,16 @@
 package me.baycounty.staff
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import java.io.IOException
+import java.security.GeneralSecurityException
 import me.baycounty.kit.Staff
 import me.baycounty.kit.StaffAlert
 import me.baycounty.kit.StaffBoard
@@ -188,9 +193,96 @@ interface TokenStore {
 }
 
 class PrefsTokenStore(context: Context) : TokenStore {
-    private val prefs = context.getSharedPreferences("staff_session", Context.MODE_PRIVATE)
-    override fun read(): String? = prefs.getString("token", null)
-    override fun save(token: String?) { prefs.edit().apply { if (token == null) remove("token") else putString("token", token) }.apply() }
+    private val appContext = context.applicationContext ?: context
+    private var migrated = false
+
+    private fun createEncryptedPrefs(): SharedPreferences {
+        val masterKey = MasterKey.Builder(appContext)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            appContext,
+            SECURE_PREFS,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
+
+    private fun resetCorruptedSecurePrefs() {
+        runCatching { appContext.deleteSharedPreferences(SECURE_PREFS) }
+        runCatching { appContext.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE).edit().clear().commit() }
+    }
+
+    private fun securePrefs(): SharedPreferences? = try {
+        createEncryptedPrefs()
+    } catch (_: GeneralSecurityException) {
+        resetCorruptedSecurePrefs()
+        runCatching { createEncryptedPrefs() }.getOrNull()
+    } catch (_: IOException) {
+        resetCorruptedSecurePrefs()
+        runCatching { createEncryptedPrefs() }.getOrNull()
+    } catch (_: SecurityException) {
+        resetCorruptedSecurePrefs()
+        runCatching { createEncryptedPrefs() }.getOrNull()
+    }
+
+    private fun clearLegacyPrefs() {
+        val legacy = appContext.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        if (legacy.contains(KEY_TOKEN) || legacy.all.isNotEmpty()) {
+            legacy.edit().clear().commit()
+        }
+        runCatching { appContext.deleteSharedPreferences(LEGACY_PREFS) }
+    }
+
+    override fun read(): String? {
+        val secure = securePrefs()
+        var tok = if (secure == null) null else try {
+            secure.getString(KEY_TOKEN, null)
+        } catch (_: GeneralSecurityException) {
+            resetCorruptedSecurePrefs()
+            null
+        } catch (_: IOException) {
+            resetCorruptedSecurePrefs()
+            null
+        } catch (_: SecurityException) {
+            resetCorruptedSecurePrefs()
+            null
+        }
+        if (!migrated) {
+            val legacy = appContext.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+            val legacyTok = legacy.getString(KEY_TOKEN, null)
+            if (legacyTok != null) {
+                if (tok == null && secure != null) {
+                    val saved = runCatching { secure.edit().putString(KEY_TOKEN, legacyTok).commit() }.getOrDefault(false)
+                    if (saved) tok = legacyTok
+                }
+                clearLegacyPrefs()
+            } else if (legacy.all.isNotEmpty()) {
+                clearLegacyPrefs()
+            }
+            migrated = true
+        }
+        return tok
+    }
+
+    override fun save(token: String?) {
+        val secure = securePrefs()
+        if (token == null) {
+            runCatching { secure?.edit()?.remove(KEY_TOKEN)?.apply() }
+            clearLegacyPrefs()
+        } else {
+            val prefs = secure ?: throw IllegalStateException("Secure credential storage is unavailable on this device.")
+            prefs.edit().putString(KEY_TOKEN, token).apply()
+            clearLegacyPrefs()
+        }
+    }
+
+    private companion object {
+        const val LEGACY_PREFS = "staff_session"
+        const val SECURE_PREFS = "staff_session_secure"
+        const val KEY_TOKEN = "token"
+    }
 }
 
 object NoTokens : TokenStore {
