@@ -144,15 +144,30 @@ async function seedStale(drafts = fileDrafts(STALE_FILE)) {
 }
 
 // Seeds on every open (a handful of rows), so drafts nobody has touched follow the latest file.
-async function list() {
+async function list({limit = 100, offset = 0} = {}) {
   await seed();
-  const rows = await q(`select r.*, t.status thread_status, t.last_at thread_last_at from corr.records_requests r left join corr.threads t on t.id = r.thread_id
-      order by (r.status = 'draft') desc, (r.kind = 'vendor') desc, (r.kind = 'stale') desc, r.id desc`);
-  const hist = await q(`select request_id, at, actor, action, detail from corr.records_request_log order by id`);
+  const rawLim = parseInt(limit, 10);
+  const lim = Number.isFinite(rawLim) ? Math.max(1, Math.min(rawLim, 500)) : 100;
+  const rawOff = parseInt(offset, 10);
+  const off = Number.isFinite(rawOff) ? Math.max(0, rawOff) : 0;
+  const rows = await q(`select r.*, t.status thread_status, t.last_at thread_last_at, count(*) over()::int as total_count
+      from corr.records_requests r left join corr.threads t on t.id = r.thread_id
+      order by (r.status = 'draft') desc, (r.kind = 'vendor') desc, (r.kind = 'stale') desc, r.id desc
+      limit $1 offset $2`, [lim, off]);
+  let total = rows.length ? Number(rows[0].total_count) : 0;
+  if (!rows.length && off > 0) {
+    const [{n}] = await q('select count(*)::int n from corr.records_requests');
+    total = n;
+  }
+  for (const r of rows) delete r.total_count;
+  const ids = rows.map(r => r.id);
+  const hist = ids.length
+    ? await q(`select request_id, at, actor, action, detail from corr.records_request_log where request_id = any($1::bigint[]) order by id limit 2000`, [ids])
+    : [];
   const by = {};
   for (const h of hist) (by[h.request_id] = by[h.request_id] || []).push(h);
   rows.forEach(r => { r.history = by[r.id] || []; });
-  return {requests: rows};
+  return {requests: rows, total, limit: lim, offset: off};
 }
 
 async function save(b, me) {

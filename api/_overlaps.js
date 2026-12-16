@@ -22,7 +22,9 @@ const PARENT = {sheriff: 'county', clerk: 'county', property_appraiser: 'county'
   visit_pcb: 'county', destination_pc: 'county', mb_cdc: 'county'};
 const SECTIONS = ['official_business_votes', 'nonprofit_board_money', 'checkbook_donors', 'split_purchases', 'school_spending_grades'];
 const TTL = 300e3;
-let cached = null;
+const MAX_ROWS = 50000;
+const MAX_CACHE = 32;
+const cache = new Map();
 
 const enc = s => encodeURIComponent(String(s));
 const inList = xs => `in.(${xs.map(x => '"' + String(x).replace(/["\\]/g, '') + '"').join(',')})`;
@@ -30,6 +32,32 @@ const words = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(
   .split(' ').filter(w => w && !['inc', 'llc', 'co', 'corp', 'corporation', 'company', 'the', 'pa', 'pllc', 'lp', 'ltd', 'incorporated'].includes(w)).join(' ');
 // payGov is one of the governments in govs (a Set of gov ids), or an agency of one
 const own = (payGov, govs) => !!payGov && !!govs && (govs.has(payGov) || govs.has(PARENT[payGov]));
+
+function govIdsFor(gov) {
+  if (!gov) return null;
+  const ids = [gov];
+  for (const [child, parent] of Object.entries(PARENT)) if (parent === gov) ids.push(child);
+  return ids;
+}
+function govParam(gov) {
+  const ids = govIdsFor(gov);
+  if (!ids) return '';
+  return ids.length === 1 ? `&gov_id=eq.${enc(ids[0])}` : `&gov_id=${enc(inList(ids))}`;
+}
+
+function cacheGet(key) {
+  const e = cache.get(key);
+  if (!e) return undefined;
+  if (Date.now() - e.t >= TTL) { cache.delete(key); return undefined; }
+  cache.delete(key);
+  cache.set(key, e);
+  return e.v;
+}
+function cacheSet(key, v) {
+  if (cache.has(key)) cache.delete(key);
+  while (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value);
+  cache.set(key, {t: Date.now(), v});
+}
 
 // person id (no prefix) -> Set of the governments they serve, served or ran for (entity-connections). The confirmed-match
 // tables don't carry the official's government, so it comes from their profile.
@@ -45,13 +73,15 @@ async function govsOf(pids) {
 }
 const round = x => Math.round((x || 0) * 100) / 100;
 
-// Every row of a table (paged), with a PostgREST query string.
-async function rows(table, query) {
+// Every row of a table (paged), bounded by maxRows (default 50,000), with a PostgREST query string.
+async function rows(table, query, maxRows = MAX_ROWS) {
+  const cap = Math.max(1, Math.min(Number(maxRows) || MAX_ROWS, MAX_ROWS));
   const out = [];
-  for (let off = 0; off < 200000; off += 1000) {
-    const r = (await rest(`${table}?${query}&limit=1000&offset=${off}`)).rows;
+  for (let off = 0; off < cap; off += 1000) {
+    const lim = Math.min(1000, cap - off);
+    const r = (await rest(`${table}?${query}&limit=${lim}&offset=${off}`)).rows;
     out.push(...r);
-    if (r.length < 1000) break;
+    if (r.length < lim) break;
   }
   return out;
 }
@@ -73,16 +103,16 @@ function voteOf(roll, name) {
 
 // person id -> vote-mentions rows that list them among the members. The table is small (one row per vote and organization
 // named), so it is read whole once; without it (not synced yet) there are no votes, and payments still show.
-async function mentionsFor(pids) {
+async function mentionsFor(pids, gov = null) {
   const want = new Set(pids), out = new Map([...want].map(p => [p, []]));
   let rs = [];
-  try { rs = await rows('vote_mentions', 'select=vote_id,date,gov_id,board,entity_id,entity_name,entity_url,headline,amount,outcome,tally,consent_agenda,roll_call,member_ids,source_type,source_url'); }
+  try { rs = await rows('vote_mentions', `select=vote_id,date,gov_id,board,entity_id,entity_name,entity_url,headline,amount,outcome,tally,consent_agenda,roll_call,member_ids,source_type,source_url${govParam(gov)}`); }
   catch (e) { console.error('overlaps: vote_mentions', e.message); }
   for (const r of rs) for (const p of String(r.member_ids || '').split('; ')) if (want.has(p)) out.get(p).push(r);
   return out;
 }
 
-async function officialBusinessVotes() {
+async function officialBusinessVotes(gov = null) {
   const obs = await rows('official_businesses', 'select=person_id,official,business,sunbiz_doc_number,gov_id');
   if (!obs.length) return [];
   // the profile each filing belongs to (a business filing can be the same organization as a company)
@@ -93,7 +123,7 @@ async function officialBusinessVotes() {
     return [p.entity_id, m ? (m[1] ? 'vendor:' + m[1] : `${m[2]}:${m[3]}`) : p.entity_id];
   }));
   const pidOf = o => String(o.person_id || '').replace(/^person:/, '');
-  const [ments, govs] = await Promise.all([mentionsFor(obs.map(pidOf)), govsOf(obs.map(pidOf))]);
+  const [ments, govs] = await Promise.all([mentionsFor(obs.map(pidOf), gov), govsOf(obs.map(pidOf))]);
   const ids = [...new Set(bids.map(b => target.get(b) || b))];
   const paid = await rowsIn('entity_connections', 'from_id,to_id,amount', 'to_id', ids, '&relation=eq.paid');
   const out = [];
@@ -112,12 +142,12 @@ async function officialBusinessVotes() {
   return out.sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 
-async function nonprofitBoardMoney() {
+async function nonprofitBoardMoney(gov = null) {
   const nos = await rows('nonprofit_officials', 'select=official_id,person_id,official,nonprofit_id,nonprofit,titles,first_year,last_year,current,gov_id');
   if (!nos.length) return [];
   const pays = await rowsIn('nonprofit_payments', 'nonprofit_id,payer,gov_id,amount,date,record_type,source_url', 'nonprofit_id', nos.map(n => n.nonprofit_id));
   const pidOf = n => String(n.official_id || n.person_id || '').replace(/^person:/, '');
-  const [ments, govs] = await Promise.all([mentionsFor(nos.map(pidOf)), govsOf(nos.map(pidOf))]);
+  const [ments, govs] = await Promise.all([mentionsFor(nos.map(pidOf), gov), govsOf(nos.map(pidOf))]);
   const out = [];
   for (const n of nos) {
     const g = govs.get(pidOf(n)) || new Set(n.gov_id ? [n.gov_id] : []);
@@ -133,8 +163,8 @@ async function nonprofitBoardMoney() {
   return out.sort((a, b) => (b.paid_by_own_government || 0) - (a.paid_by_own_government || 0));
 }
 
-async function checkbook() {
-  return rows('checkbook_payments', 'select=gov_id,government,fiscal_year,paid_on,payee,payee_kind,payee_entity_id,amount,doc_no,description,source_url&or=(payee_kind.is.null,payee_kind.neq.individual)');
+async function checkbook(gov = null) {
+  return rows('checkbook_payments', `select=gov_id,government,fiscal_year,paid_on,payee,payee_kind,payee_entity_id,amount,doc_no,description,source_url&or=(payee_kind.is.null,payee_kind.neq.individual)${govParam(gov)}`);
 }
 
 async function checkbookDonors(cb) {
@@ -214,21 +244,50 @@ async function safe(fn) {
 async function overlaps(query = {}) {
   const want = query.section ? String(query.section) : null;
   if (want && !SECTIONS.includes(want)) throw Object.assign(new Error(`Unknown section "${want.slice(0, 40)}". Sections: ${SECTIONS.join(', ')}.`), {status: 400, expose: true});
-  if (!cached || Date.now() - cached.t > TTL) {
-    const cb = await safe(checkbook);
-    const [obv, nbm, csg] = await Promise.all([safe(officialBusinessVotes), safe(nonprofitBoardMoney), safe(schoolSpendingGrades)]);
-    const cbd = cb.error ? cb : await safe(() => checkbookDonors(cb.rows));
-    const sp = cb.error ? cb : await safe(async () => splitPurchases(cb.rows));
-    cached = {t: Date.now(), v: {official_business_votes: obv, nonprofit_board_money: nbm, checkbook_donors: cbd, split_purchases: sp, school_spending_grades: csg}};
-  }
   const gov = query.gov ? String(query.gov) : null;
+  const targets = want ? [want] : SECTIONS;
   const data = {};
-  for (const s of want ? [want] : SECTIONS) {
-    const x = cached.v[s];
+  const missing = [];
+  for (const s of targets) {
+    const hit = cacheGet(`${s}:${gov || ''}`);
+    if (hit) data[s] = hit;
+    else missing.push(s);
+  }
+  if (missing.length) {
+    const needCb = missing.includes('checkbook_donors') || missing.includes('split_purchases');
+    const cbPromise = needCb ? safe(() => checkbook(gov)) : null;
+    const jobs = [];
+    if (missing.includes('official_business_votes')) {
+      jobs.push(safe(() => officialBusinessVotes(gov)).then(v => { data.official_business_votes = v; cacheSet(`official_business_votes:${gov || ''}`, v); }));
+    }
+    if (missing.includes('nonprofit_board_money')) {
+      jobs.push(safe(() => nonprofitBoardMoney(gov)).then(v => { data.nonprofit_board_money = v; cacheSet(`nonprofit_board_money:${gov || ''}`, v); }));
+    }
+    if (missing.includes('school_spending_grades')) {
+      jobs.push(safe(() => schoolSpendingGrades()).then(v => { data.school_spending_grades = v; cacheSet(`school_spending_grades:${gov || ''}`, v); }));
+    }
+    if (needCb) {
+      jobs.push(cbPromise.then(async cb => {
+        if (missing.includes('checkbook_donors')) {
+          const cbd = cb.error ? cb : await safe(() => checkbookDonors(cb.rows));
+          data.checkbook_donors = cbd;
+          cacheSet(`checkbook_donors:${gov || ''}`, cbd);
+        }
+        if (missing.includes('split_purchases')) {
+          const sp = cb.error ? cb : await safe(async () => splitPurchases(cb.rows));
+          data.split_purchases = sp;
+          cacheSet(`split_purchases:${gov || ''}`, sp);
+        }
+      }));
+    }
+    await Promise.all(jobs);
+  }
+  for (const s of targets) {
+    const x = data[s];
     data[s] = {rows: gov ? x.rows.filter(r => r.gov_id === gov || PARENT[r.gov_id] === gov) : x.rows, error: x.error};
   }
   return {data, thresholds: THRESHOLDS,
     note: 'Live joins of hand-confirmed matches and database-only rows. The other overlaps are datasets: vote-mentions, donor-votes, agenda-parties, development-companies, bid-trail, shared-owner-vendors, chamber-overlaps, emergency-purchase-donors and campaign-results. A row puts two public records side by side; it is not a finding of wrongdoing.'};
 }
 
-module.exports = {overlaps, splitPurchases, voteOf, words, SECTIONS, THRESHOLDS};
+module.exports = {overlaps, splitPurchases, voteOf, words, rows, SECTIONS, THRESHOLDS, MAX_ROWS, _clearCache: () => cache.clear()};

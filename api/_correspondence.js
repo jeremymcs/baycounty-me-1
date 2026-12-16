@@ -107,8 +107,8 @@ async function seed() {
 }
 
 async function contacts() {
-  let rows = await q('select * from corr.contacts order by government, id');
-  if (!rows.length) { await seed(); rows = await q('select * from corr.contacts order by government, id'); }
+  let rows = await q('select * from corr.contacts order by government, id limit 1000');
+  if (!rows.length) { await seed(); rows = await q('select * from corr.contacts order by government, id limit 1000'); }
   const f = fileContacts();
   return {contacts: rows, shared: (f && f.governments || []).filter(g => g.shared_email || g.contact_form)
     .map(g => ({government: g.government, shared_email: g.shared_email || null, contact_form: g.contact_form || null}))};
@@ -320,7 +320,7 @@ async function publish({id, published, batch, reason}, me) {
 
 // Words hidden on the public page (a resident's name, say), for one conversation or everywhere.
 async function redactions({thread_key = ''} = {}) {
-  return {redactions: await q(`select id, thread_key, phrase, reason, added_by, added_at from corr.redactions where $1 = '' or thread_key = $1 or thread_key is null order by added_at desc`, [String(thread_key)])};
+  return {redactions: await q(`select id, thread_key, phrase, reason, added_by, added_at from corr.redactions where $1 = '' or thread_key = $1 or thread_key is null order by added_at desc limit 500`, [String(thread_key)])};
 }
 async function redactSet({thread_key, phrase, reason, remove}, me) {
   if (remove) { await q('delete from corr.redactions where id = $1', [parseInt(remove, 10) || 0]); return {ok: true}; }

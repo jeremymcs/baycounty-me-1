@@ -82,19 +82,37 @@ async function replaceUpload(q, ws, id) {
 }
 
 // Everything the rules read, with numerics as numbers and dates as 'YYYY-MM-DD'.
-async function loadAll(q, ws) {
-  const [w, uploads, budget, disb, txns, recs, findings] = await Promise.all([
-    workspace(q, ws),
-    q(`select id, original_name, shape, status, tie_status, tie_difference, parsed_total, printed_total from finance.uploads where workspace_id = $1 and status <> 'replaced'`, [ws]),
-    q(`select id, fiscal_year, as_of::text as_of, fund, department, account, description, original_budget, amended_budget, actual_ytd, encumbered from finance.budget_lines where workspace_id = $1`, [ws]),
-    q(`select id, paid_on::text paid_on, doc_no, method, payee, payee_key, amount, invoice_no, is_void from finance.disbursements where workspace_id = $1`, [ws]),
-    q(`select id, account_label, account_hash, posted_on::text posted_on, amount, check_no from finance.bank_transactions where workspace_id = $1`, [ws]),
-    q(`select id, account_label, account_hash, period_end::text period_end, statement_balance, book_balance, outstanding_checks, deposits_in_transit, other_adjustments, reconciled_on::text reconciled_on, approved_by from finance.bank_recs where workspace_id = $1`, [ws]),
-    q(`select id, fiscal_year, finding_id, title, topic, repeat, mgmt_response, source_url from finance.audit_findings where workspace_id = $1`, [ws]),
+async function loadAll(q, ws, {fiscalYear, fiscal_year, limit} = {}) {
+  const fyRaw = fiscalYear ?? fiscal_year;
+  const fy = fyRaw != null && fyRaw !== '' && Number.isFinite(Number(fyRaw)) ? Number(fyRaw) : null;
+  const rawLim = parseInt(limit, 10);
+  const rowCap = Number.isFinite(rawLim) ? Math.min(50000, Math.max(1, rawLim)) : 50000;
+  const w = fy !== null ? await workspace(q, ws) : null;
+  const fyStart = (w && w.fy_start_month) || 10;
+  const fyFrom = fy !== null ? `${fy - (fyStart > 1 ? 1 : 0)}-${String(fyStart).padStart(2, '0')}-01` : null;
+  const fyTo = fy !== null ? `${fy + (fyStart === 1 ? 1 : 0)}-${String(fyStart).padStart(2, '0')}-01` : null;
+  const [wsRow, uploads, budget, disb, txns, recs, findings] = await Promise.all([
+    fy !== null ? Promise.resolve(w) : workspace(q, ws),
+    q(`select id, original_name, shape, status, tie_status, tie_difference, parsed_total, printed_total from finance.uploads where workspace_id = $1 and status <> 'replaced' order by id desc limit $2`, [ws, Math.min(rowCap, 1000)]),
+    fy !== null
+      ? q(`select id, fiscal_year, as_of::text as_of, fund, department, account, description, original_budget, amended_budget, actual_ytd, encumbered from finance.budget_lines where workspace_id = $1 and fiscal_year = $2 order by id limit $3`, [ws, fy, rowCap])
+      : q(`select id, fiscal_year, as_of::text as_of, fund, department, account, description, original_budget, amended_budget, actual_ytd, encumbered from finance.budget_lines where workspace_id = $1 order by id limit $2`, [ws, rowCap]),
+    fy !== null
+      ? q(`select id, paid_on::text paid_on, doc_no, method, payee, payee_key, amount, invoice_no, is_void from finance.disbursements where workspace_id = $1 and paid_on >= $2::date and paid_on < $3::date order by paid_on desc nulls last, id desc limit $4`, [ws, fyFrom, fyTo, rowCap])
+      : q(`select id, paid_on::text paid_on, doc_no, method, payee, payee_key, amount, invoice_no, is_void from finance.disbursements where workspace_id = $1 order by paid_on desc nulls last, id desc limit $2`, [ws, rowCap]),
+    fy !== null
+      ? q(`select id, account_label, account_hash, posted_on::text posted_on, amount, check_no from finance.bank_transactions where workspace_id = $1 and posted_on >= $2::date and posted_on < $3::date order by posted_on desc nulls last, id desc limit $4`, [ws, fyFrom, fyTo, rowCap])
+      : q(`select id, account_label, account_hash, posted_on::text posted_on, amount, check_no from finance.bank_transactions where workspace_id = $1 order by posted_on desc nulls last, id desc limit $2`, [ws, rowCap]),
+    fy !== null
+      ? q(`select id, account_label, account_hash, period_end::text period_end, statement_balance, book_balance, outstanding_checks, deposits_in_transit, other_adjustments, reconciled_on::text reconciled_on, approved_by from finance.bank_recs where workspace_id = $1 and period_end >= $2::date and period_end < $3::date order by period_end desc nulls last, id desc limit $4`, [ws, fyFrom, fyTo, Math.min(rowCap, 5000)])
+      : q(`select id, account_label, account_hash, period_end::text period_end, statement_balance, book_balance, outstanding_checks, deposits_in_transit, other_adjustments, reconciled_on::text reconciled_on, approved_by from finance.bank_recs where workspace_id = $1 order by period_end desc nulls last, id desc limit $2`, [ws, Math.min(rowCap, 5000)]),
+    fy !== null
+      ? q(`select id, fiscal_year, finding_id, title, topic, repeat, mgmt_response, source_url from finance.audit_findings where workspace_id = $1 and fiscal_year = $2 order by fiscal_year desc, id limit $3`, [ws, fy, Math.min(rowCap, 1000)])
+      : q(`select id, fiscal_year, finding_id, title, topic, repeat, mgmt_response, source_url from finance.audit_findings where workspace_id = $1 order by fiscal_year desc, id limit $2`, [ws, Math.min(rowCap, 1000)]),
   ]);
   const N = (rows, nums, days) => rows.map(r => { for (const k of nums) r[k] = num(r[k]); for (const k of days) r[k] = day(r[k]); return r; });
   return {
-    workspace: w,
+    workspace: wsRow,
     uploads: N(uploads, ['tie_difference', 'parsed_total', 'printed_total'], []),
     budget: N(budget, ['original_budget', 'amended_budget', 'actual_ytd', 'encumbered'], ['as_of']),
     disbursements: N(disb, ['amount'], ['paid_on']),
@@ -128,10 +146,23 @@ async function listFlags(q, ws, {status = 'open', rule, severity, limit = 100, o
   if (status && status !== 'all') { p.push(String(status).split(',')); where.push(`status = any($${p.length}::text[])`); }
   if (rule) { p.push(String(rule).split(',')); where.push(`rule = any($${p.length}::text[])`); }
   if (severity) { p.push(String(severity).split(',')); where.push(`severity = any($${p.length}::text[])`); }
-  p.push(Math.min(500, Math.max(1, Number(limit) || 100)), Math.max(0, Number(offset) || 0));
-  const rows = await q(`select ${FLAG_COLS} from finance.flags where ${where.join(' and ')} order by score desc, id limit $${p.length - 1} offset $${p.length}`, p);
-  const [{n}] = await q(`select count(*)::int n from finance.flags where ${where.join(' and ')}`, p.slice(0, -2));
-  return {total: n, flags: rows};
+  const rawLim = parseInt(limit, 10);
+  const lim = Number.isFinite(rawLim) ? Math.min(500, Math.max(1, rawLim)) : 100;
+  const rawOff = parseInt(offset, 10);
+  const off = Number.isFinite(rawOff) ? Math.max(0, rawOff) : 0;
+  p.push(lim, off);
+  const rows = await q(`select ${FLAG_COLS}, count(*) over()::int as total_count from finance.flags where ${where.join(' and ')} order by score desc, id limit $${p.length - 1} offset $${p.length}`, p);
+  let total = rows.length ? Number(rows[0].total_count) : 0;
+  if (!rows.length && off > 0) {
+    const [{n}] = await q(`select count(*)::int n from finance.flags where ${where.join(' and ')}`, p.slice(0, -2));
+    total = n;
+  }
+  const flags = rows.map(r => {
+    const copy = {...r};
+    delete copy.total_count;
+    return copy;
+  });
+  return {total, flags};
 }
 
 // One flag with the rows behind it and its review notes.
@@ -145,7 +176,7 @@ async function flagDetail(q, ws, id) {
     const cols = t === 'uploads' ? 'id, original_name, shape, uploaded_at, uploaded_by, parsed_total, printed_total, tie_status, tie_difference, status' : '*';
     rows[t] = await q(`select ${cols} from finance.${t} where workspace_id = $1 and id = any($2::bigint[]) order by id limit 200`, [ws, ids]);
   }
-  const notes = await q('select id, author, status, note, created_at from finance.flag_notes where flag_id = $1 order by id', [id]);
+  const notes = await q('select id, author, status, note, created_at from finance.flag_notes where flag_id = $1 order by id limit 500', [id]);
   delete f.refs;
   return {...f, rows, notes};
 }

@@ -37,11 +37,15 @@
 // Responses carry an ETag (and Last-Modified when the data's date is known); a matching If-None-Match or
 // If-Modified-Since gets 304 Not Modified with no body.
 const crypto = require('crypto');
-const {loadFile: load, datasetRows, rest} = require('./_data');
+const {loadFile: load, datasetRows, queryDataset, rest} = require('./_data');
 const {gate, instrument, cleanQuery} = require('./_gate');
 const {CSV_MAX, filterRows, toCsv, csvCell, aggregate} = require('./_query');
 const SITE = 'https://baycounty.me';
 const bad = msg => Object.assign(new Error(msg), {status: 400, expose: true});
+const clampLimit = (v, def = 20, max = 100) => {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) ? Math.max(1, Math.min(n, max)) : def;
+};
 
 // Conditional responses. Wraps res.json/res.send so every 200 gets an ETag (hash of the exact body) and, when
 // res.locals.lastModified is set, Last-Modified. Install after instrument(), so a 304 is still logged.
@@ -98,7 +102,7 @@ async function changes(catalog, query) {
   const want = query.dataset ? String(query.dataset).split(',') : null;
   const metas = catalog.datasets.filter(d => !want || want.includes(d.id));
   if (want && !metas.length) throw Object.assign(new Error(`Unknown dataset "${query.dataset}".`), {status: 404, expose: true});
-  const limit = Math.min(Math.max(parseInt(query.limit || '500', 10) || 500, 1), 1000);
+  const limit = clampLimit(query.limit, 500, 1000);
   const out = [];
   for (const m of metas) {
     const table = m.id.replace(/-/g, '_'), cols = m.columns.map(c => c.name).join(',');
@@ -275,8 +279,12 @@ function openapi(catalog) {
   };
 }
 
-// An address lookup never logs where someone lives: lat, lon and address are dropped from the request log.
-const PRIVATE_Q = q => Object.fromEntries(Object.entries(q || {}).filter(([k]) => !['lat', 'lon', 'lng', 'address'].includes(k)));
+// An address lookup never logs where someone lives: lat, lon, address, parcel, zip and label are dropped from the request log.
+const STRIP_LOC_ROUTES = new Set(['address-report', 'nearby', 'utilities', 'schools', 'evacuation-zone']);
+const STRIP_LOC_KEYS = new Set(['address', 'lat', 'lon', 'lng', 'parcel', 'zip', 'label']);
+const redactLogQuery = (route, query) => !STRIP_LOC_ROUTES.has(route)
+  ? query
+  : Object.fromEntries(Object.entries(query || {}).filter(([k]) => !STRIP_LOC_KEYS.has(k)));
 // The four utilities datasets /utilities and the MCP tool read.
 async function utilityData(req, catalog) {
   const rows = async id => { const m = catalog.datasets.find(d => d.id === id); return m ? (await datasetRows(req, m)).rows : []; };
@@ -296,8 +304,10 @@ module.exports = async (req, res) => {
   const path = String(req.query.path || '').replace(/^\/+|\/+$/g, '');
   const parts = path ? path.split('/') : [];
   const ctx = await gate(req, res, 'api');
-  // An address report (and a utilities lookup) never logs where someone looked: address, lat, lon and parcel are dropped from the request log.
-  const logQuery = parts[0] === 'address-report' || parts[0] === 'nearby' ? Object.fromEntries(Object.entries(req.query || {}).filter(([k]) => !['address', 'lat', 'lon', 'lng', 'parcel', 'zip', 'label'].includes(k))) : parts[0] === 'utilities' ? PRIVATE_Q(req.query) : req.query;
+  // Location lookups never log where someone looked: address, lat, lon, lng, parcel, zip and label are dropped from the request log.
+  const logQuery = (parts[0] === 'address-report' || parts[0] === 'nearby' || parts[0] === 'utilities' || parts[0] === 'schools' || parts[0] === 'evacuation-zone')
+    ? redactLogQuery(parts[0], req.query)
+    : req.query;
   const info = {endpoint: path || 'index', dataset: parts[0] === 'datasets' ? parts[1] || null : null, query: cleanQuery(logQuery)};
   instrument(res, ctx, info);
   conditional(req, res);
@@ -326,10 +336,10 @@ module.exports = async (req, res) => {
       const meta = catalog.datasets.find(d => d.id === parts[1]);
       if (!meta) return res.status(404).json({error: `Unknown dataset "${parts[1]}".`, datasets: catalog.datasets.map(d => d.id)});
       if (parts[2] === 'schema') return res.status(200).json(meta);
-      const {rows: all, source} = await datasetRows(req, meta);
-      const rows = filterRows(all, req.query);
       const csv = req.query.format === 'csv';
       if (req.query.group_by) {
+        const {rows: all, source} = await datasetRows(req, meta);
+        const rows = filterRows(all, req.query);
         const groups = aggregate(rows, req.query.group_by, req.query.sum, meta.columns.map(c => c.name));
         info.rows = groups.length;
         if (csv) { res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.setHeader('Content-Disposition', `inline; filename="${meta.id}-grouped.csv"`); return res.status(200).send(toCsv(groups)); }
@@ -337,16 +347,13 @@ module.exports = async (req, res) => {
           meta: {groups: groups.length, rows_matched: rows.length, updated: catalog.updated, data_source: source, note: 'count is rows per group; sum_<column> adds the numeric values, n_<column> is how many were added. Totals can double-count where a dataset lists overlapping records; see each dataset\'s notes.'}});
       }
       // CSV returns every matching row (up to CSV_MAX) unless a limit is given; JSON pages 100 at a time (max 1,000).
-      const maxLim = csv ? CSV_MAX : 1000, defLim = csv ? CSV_MAX : 100;
-      const limit = Math.min(Math.max(parseInt(req.query.limit || String(defLim), 10) || defLim, 1), maxLim), offset = Math.max(parseInt(req.query.offset || '0', 10) || 0, 0);
-      let page = rows.slice(offset, offset + limit);
+      const {rows: page, total, limit, offset, source} = await queryDataset(req, meta, req.query, {csv, maxRows: csv ? CSV_MAX : 1000});
       info.rows = page.length;
-      if (req.query.fields) { const f = String(req.query.fields).split(',').map(s => s.trim()); page = page.map(r => Object.fromEntries(f.filter(k => k in r).map(k => [k, r[k]]))); }
-      if (csv) { res.setHeader('X-Total-Count', String(rows.length)); if (offset + limit < rows.length) res.setHeader('X-Truncated', 'true');
+      if (csv) { res.setHeader('X-Total-Count', String(total)); if (offset + page.length < total) res.setHeader('X-Truncated', 'true');
         res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.setHeader('Content-Disposition', `inline; filename="${meta.id}.csv"`); return res.status(200).send(toCsv(page)); }
       const nextQ = new URLSearchParams(Object.entries(req.query).filter(([k]) => k !== 'path' && k !== 'api_key')); nextQ.set('offset', offset + limit); nextQ.set('limit', limit);
       return res.status(200).json({dataset: meta.id, title: meta.title, data: page,
-        meta: {total: rows.length, limit, offset, next: offset + limit < rows.length ? `${SITE}/api/v1/datasets/${meta.id}?${nextQ}` : null, updated: catalog.updated, data_source: source, source_note: 'Each row links to its source record. Check the original before relying on a single figure.'}});
+        meta: {total, limit, offset, next: offset + limit < total ? `${SITE}/api/v1/datasets/${meta.id}?${nextQ}` : null, updated: catalog.updated, data_source: source, source_note: 'Each row links to its source record. Check the original before relying on a single figure.'}});
     }
     if (parts[0] === 'governments') {
       const gp = catalog.datasets.find(d => d.id === 'government-profiles');
@@ -522,7 +529,7 @@ module.exports = async (req, res) => {
       const items = Array.isArray(idx) ? idx : (idx.items || idx.entries || []);
       const words = q.split(/\s+/);
       const scored = items.map(it => { const t = JSON.stringify(it).toLowerCase(), ti = String(it.t || '').toLowerCase(); if (!words.every(w => t.includes(w))) return null; return [words.reduce((a, w) => a + (ti.includes(w) ? 10 : 0) + (String(it.s || '').toLowerCase().includes(w) ? 3 : 0), 0) + (it.u === '/developers' ? -20 : 0), it]; }).filter(Boolean).sort((a, b) => b[0] - a[0]);
-      const limit = Math.min(parseInt(req.query.limit || '20', 10) || 20, 100);
+      const limit = clampLimit(req.query.limit, 20, 100);
       return res.status(200).json({query: q, total: scored.length, data: scored.slice(0, limit).map(([, it]) => ({type: it.k, title: it.t, summary: it.s, url: it.u ? (/^https?:/.test(it.u) ? it.u : SITE + it.u) : null}))});
     }
     return res.status(404).json({error: 'Unknown endpoint.', docs: `${SITE}/developers`});
@@ -538,3 +545,5 @@ module.exports.openapi = openapi;
 module.exports.meetingsIcs = meetingsIcs;
 module.exports.conditional = conditional;
 module.exports.utilityData = utilityData;
+module.exports.redactLogQuery = redactLogQuery;
+module.exports.clampLimit = clampLimit;

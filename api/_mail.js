@@ -29,67 +29,153 @@ async function context(q) {
   const govOf = new Map();
   for (const r of [...src, ...contacts, ...rr]) if (r.d && !FREE_MAIL.has(r.d) && !govOf.has(r.d)) govOf.set(r.d, r.name || null);
   const govDomains = new Set([...govOf.keys(), 'baycounty.me']);
-  const phrases = await safe(q('select thread_key, phrase from corr.redactions'));
+  const phrases = await safe(q('select thread_key, phrase from corr.redactions order by id limit 500'));
   return {govDomains, govOf, phrases};
 }
 const phrasesFor = (ctx, keys) => ctx.phrases.filter(p => !p.thread_key || keys.includes(p.thread_key)).map(p => p.phrase);
 const isGov = (ctx, addr) => Boolean(shownAddress(addr, ctx.govDomains)) && domainOf(addr) !== 'baycounty.me';
 const govFor = (ctx, addr) => { const d = domainOf(addr); for (const [k, v] of ctx.govOf) if (d === k || d.endsWith('.' + k)) return v; return null; };
 
-/* ---------- the list ---------- */
-async function allThreads(q, ctx) {
-  const safe = p => p.catch(() => []);
-  const corr = await safe(q(`select t.id, t.subject, t.official_name, t.official_seat, t.government, t.status, t.created_at, t.last_at, t.published, t.hidden_reason,
-      rr.status rr_status,
-      (select count(*)::int from corr.messages m where m.thread_id = t.id) n,
-      (select count(*)::int from corr.messages m where m.thread_id = t.id and m.direction = 'in') replies,
-      (select m.body_text from corr.messages m where m.thread_id = t.id order by m.at desc limit 1) last_text,
-      (select m.direction from corr.messages m where m.thread_id = t.id order by m.at desc limit 1) last_dir,
-      (select coalesce(sum(jsonb_array_length(m.attachments)), 0)::int from corr.messages m where m.thread_id = t.id) files
-    from corr.threads t left join corr.records_requests rr on rr.thread_id = t.id
-    where t.published or t.hidden_reason is not null`));
-  const intake = await safe(q(`select e.id, e.email_id, e.sender, e.subject, e.body_text, e.decision, e.notice_sent, e.logged_at, e.received_at, e.finished_at,
-      jsonb_array_length(e.attachments)::int files, w.name government
-    from gov.intake_emails e left join gov.workspaces w on w.id = e.workspace_id where e.decision in ('accepted', 'refused')`));
-  const loose = (await safe(q(`select id, from_addr, subject, body_text, at, jsonb_array_length(attachments)::int files from corr.messages
-      where thread_id is null and direction = 'in' order by at desc limit 500`))).filter(m => isGov(ctx, addrOf(m.from_addr)));
-
-  const snip = (t, keys) => redact(stripQuoted(t || '').text, {govDomains: ctx.govDomains, phrases: phrasesFor(ctx, keys)}).replace(/\s+/g, ' ').trim().slice(0, 160);
-  return [
-    ...corr.map(t => {
-      const k = 'c' + t.id, hidden = !t.published;
-      return {id: k, folder: t.rr_status ? 'requests' : 'letters', subject: t.subject, government: t.government,
-        with: [t.official_name, t.official_seat].filter(Boolean).join(', ') || t.government, started_at: t.created_at, last_at: t.last_at,
-        messages: hidden ? 0 : t.n, replies: t.replies, files: hidden ? 0 : t.files, status: t.rr_status || t.status, hidden_reason: hidden ? t.hidden_reason : null,
-        last_from: t.last_dir === 'in' ? (t.official_name || 'Reply') : US, snippet: hidden ? '' : snip(t.last_text, [k])};
-    }),
-    ...intake.map(e => {
-      const k = 'e' + e.id;
-      return {id: k, folder: 'sent_in', subject: e.decision === 'accepted' ? (e.subject || '(no subject)') : 'Not accepted: sender isn’t on the allowed list',
-        government: e.government, with: e.government ? `Staff, ${e.government}` : e.sender, started_at: e.received_at || e.logged_at, last_at: e.finished_at || e.logged_at,
-        messages: 1 + (e.notice_sent ? 1 : 0), replies: 0, files: e.decision === 'accepted' ? e.files : 0, status: e.decision, hidden_reason: null,
-        last_from: e.notice_sent ? US : (e.government ? `Staff, ${e.government}` : 'Staff'), snippet: e.decision === 'accepted' ? snip(e.body_text, [k]) : 'Not opened.'};
-    }),
-    ...loose.map(m => {
-      const k = 'm' + m.id, g = govFor(ctx, addrOf(m.from_addr));
-      return {id: k, folder: 'other', subject: m.subject || '(no subject)', government: g, with: nameOf(m.from_addr) || addrOf(m.from_addr), started_at: m.at, last_at: m.at,
-        messages: 1, replies: 0, files: m.files, status: null, hidden_reason: null, last_from: nameOf(m.from_addr) || addrOf(m.from_addr), snippet: snip(m.body_text, [k])};
-    }),
-  ].sort((a, b) => new Date(b.last_at) - new Date(a.last_at));
+async function schemaTables(q) {
+  const [r] = await q(`select to_regclass('corr.threads') is not null has_corr,
+    to_regclass('corr.records_requests') is not null has_rr,
+    to_regclass('corr.messages') is not null has_msg,
+    to_regclass('gov.intake_emails') is not null has_intake,
+    to_regclass('gov.workspaces') is not null has_ws`).catch(() => [{}]);
+  return r || {};
 }
 
+const DOMAIN_EXPR = `split_part(lower(trim(both ' ' from coalesce(substring(m.from_addr from '<([^>]+)>'), m.from_addr))), '@', 2)`;
+
+function buildMailSources(t) {
+  const parts = [];
+  if (t.has_corr) {
+    parts.push(`select
+      'c' || t.id as id,
+      ${t.has_rr ? "case when rr.status is not null then 'requests' else 'letters' end" : "'letters'"} as folder,
+      t.subject,
+      t.government,
+      coalesce(nullif(concat_ws(', ', nullif(t.official_name, ''), nullif(t.official_seat, '')), ''), t.government) as "with",
+      t.created_at as started_at,
+      t.last_at,
+      case when t.published then (select count(*)::int from corr.messages m where m.thread_id = t.id) else 0 end as messages,
+      (select count(*)::int from corr.messages m where m.thread_id = t.id and m.direction = 'in') as replies,
+      case when t.published then (select coalesce(sum(jsonb_array_length(m.attachments)), 0)::int from corr.messages m where m.thread_id = t.id) else 0 end as files,
+      ${t.has_rr ? 'coalesce(rr.status, t.status)' : 't.status'} as status,
+      case when t.published then null else t.hidden_reason end as hidden_reason,
+      case when (select m.direction from corr.messages m where m.thread_id = t.id order by m.at desc limit 1) = 'in'
+        then coalesce(nullif(t.official_name, ''), 'Reply') else '${US}' end as last_from,
+      case when t.published then (select m.body_text from corr.messages m where m.thread_id = t.id order by m.at desc limit 1) else null end as raw_text,
+      null::text as from_addr,
+      null::text as decision
+    from corr.threads t
+    ${t.has_rr ? 'left join corr.records_requests rr on rr.thread_id = t.id' : ''}
+    where t.published or t.hidden_reason is not null`);
+  }
+  if (t.has_intake) {
+    parts.push(`select
+      'e' || e.id as id,
+      'sent_in' as folder,
+      case when e.decision = 'accepted' then coalesce(nullif(e.subject, ''), '(no subject)')
+           else 'Not accepted: sender isn’t on the allowed list' end as subject,
+      ${t.has_ws ? 'w.name' : 'null::text'} as government,
+      ${t.has_ws ? "case when w.name is not null then 'Staff, ' || w.name else e.sender end" : 'e.sender'} as "with",
+      coalesce(e.received_at, e.logged_at) as started_at,
+      coalesce(e.finished_at, e.logged_at) as last_at,
+      1 + case when e.notice_sent then 1 else 0 end as messages,
+      0::int as replies,
+      case when e.decision = 'accepted' then jsonb_array_length(e.attachments)::int else 0 end as files,
+      e.decision as status,
+      null::text as hidden_reason,
+      case when e.notice_sent then '${US}'
+           else ${t.has_ws ? "case when w.name is not null then 'Staff, ' || w.name else 'Staff' end" : "'Staff'"} end as last_from,
+      case when e.decision = 'accepted' then e.body_text else 'Not opened.' end as raw_text,
+      null::text as from_addr,
+      e.decision
+    from gov.intake_emails e
+    ${t.has_ws ? 'left join gov.workspaces w on w.id = e.workspace_id' : ''}
+    where e.decision in ('accepted', 'refused')`);
+  }
+  if (t.has_msg) {
+    parts.push(`select
+      'm' || m.id as id,
+      'other' as folder,
+      coalesce(nullif(m.subject, ''), '(no subject)') as subject,
+      (select gd.name from dom gd where ${DOMAIN_EXPR} = gd.d or ${DOMAIN_EXPR} like ('%.' || gd.d) limit 1) as government,
+      m.from_addr as "with",
+      m.at as started_at,
+      m.at as last_at,
+      1::int as messages,
+      0::int as replies,
+      jsonb_array_length(m.attachments)::int as files,
+      null::text as status,
+      null::text as hidden_reason,
+      m.from_addr as last_from,
+      m.body_text as raw_text,
+      m.from_addr as from_addr,
+      null::text as decision
+    from corr.messages m
+    where m.thread_id is null and m.direction = 'in'
+      and ${DOMAIN_EXPR} <> 'baycounty.me'
+      and exists (select 1 from dom gd where ${DOMAIN_EXPR} = gd.d or ${DOMAIN_EXPR} like ('%.' || gd.d))`);
+  }
+  return parts;
+}
+
+/* ---------- the list ---------- */
 async function list(q, {folder = '', government = '', q: needle = '', page = 1} = {}) {
   const ctx = await context(q);
-  const all = await allThreads(q, ctx);
-  const counts = Object.fromEntries(Object.keys(FOLDERS).map(f => [f, all.filter(t => t.folder === f).length]));
-  const governments = [...new Set(all.map(t => t.government).filter(Boolean))].sort();
-  const n = String(needle || '').toLowerCase().trim();
-  let rows = all.filter(t => (!folder || t.folder === folder) && (!government || t.government === government));
-  if (n) rows = rows.filter(t => [t.subject, t.with, t.government, t.snippet].join(' ').toLowerCase().includes(n));
+  const t = await schemaTables(q);
+  const sources = buildMailSources(t);
   const size = 50, p = Math.max(1, parseInt(page, 10) || 1);
-  return {folders: Object.entries(FOLDERS).map(([id, label]) => ({id, label, count: counts[id]})), total: all.length, governments,
-    matched: rows.length, page: p, pages: Math.max(1, Math.ceil(rows.length / size)), threads: rows.slice((p - 1) * size, p * size),
-    note: 'Every email between BayCounty.me and officials or governments, read-only. Residents’ email addresses, phone numbers and street addresses are hidden; officials and government staff are named. Sign-in codes and links are never included.'};
+  const note = 'Every email between BayCounty.me and officials or governments, read-only. Residents’ email addresses, phone numbers and street addresses are hidden; officials and government staff are named. Sign-in codes and links are never included.';
+  if (!sources.length) {
+    return {folders: Object.entries(FOLDERS).map(([id, label]) => ({id, label, count: 0})), total: 0, governments: [],
+      matched: 0, page: p, pages: 1, threads: [], note};
+  }
+  const domJson = JSON.stringify([...ctx.govOf.entries()].filter(([d]) => d !== 'baycounty.me').map(([d, name]) => ({d, name})));
+  const trimNeedle = String(needle || '').trim();
+  const likeNeedle = trimNeedle ? '%' + trimNeedle.replace(/[\\%_]/g, '\\$&') + '%' : '';
+  const offset = (p - 1) * size;
+  const [agg] = await q(`
+    with dom as (select d, name from jsonb_to_recordset($1::jsonb) as x(d text, name text)),
+    base as (${sources.join(' union all ')}),
+    filtered as (
+      select * from base
+      where ($2 = '' or folder = $2)
+        and ($3 = '' or government = $3)
+        and ($4 = '' or (coalesce(subject, '') || ' ' || coalesce("with", '') || ' ' || coalesce(government, '') || ' ' || coalesce(raw_text, '')) ilike $4 escape '\\')
+    )
+    select
+      (select coalesce(jsonb_object_agg(folder, c), '{}'::jsonb) from (select folder, count(*)::int c from base group by folder) f) as folder_counts,
+      (select count(*)::int from base) as total_count,
+      (select coalesce(array_agg(distinct government order by government) filter (where government is not null), '{}') from base) as governments,
+      (select count(*)::int from filtered) as matched_count,
+      (select coalesce(jsonb_agg(row_to_json(pg) order by pg.last_at desc, pg.id desc), '[]'::jsonb) from (
+        select * from filtered order by last_at desc, id desc limit $5 offset $6
+      ) pg) as page_rows`,
+  [domJson, String(folder || ''), String(government || ''), likeNeedle, size, offset]);
+
+  const counts = (agg && agg.folder_counts) || {};
+  const total = (agg && agg.total_count) || 0;
+  const governments = (agg && agg.governments) || [];
+  const matched = (agg && agg.matched_count) || 0;
+  const pageRows = (agg && agg.page_rows) || [];
+
+  const snip = (txt, keys) => redact(stripQuoted(txt || '').text, {govDomains: ctx.govDomains, phrases: phrasesFor(ctx, keys)}).replace(/\s+/g, ' ').trim().slice(0, 160);
+  const threads = pageRows.map(r => {
+    const isHidden = r.id.startsWith('c') && r.hidden_reason !== null;
+    const snippet = isHidden ? '' : (r.id.startsWith('e') && r.decision !== 'accepted' ? 'Not opened.' : snip(r.raw_text, [r.id]));
+    const who = r.from_addr ? (nameOf(r.from_addr) || addrOf(r.from_addr)) : r.with;
+    const lastFrom = r.from_addr ? (nameOf(r.from_addr) || addrOf(r.from_addr)) : r.last_from;
+    return {
+      id: r.id, folder: r.folder, subject: r.subject, government: r.government, with: who,
+      started_at: r.started_at, last_at: r.last_at, messages: r.messages, replies: r.replies, files: r.files,
+      status: r.status, hidden_reason: r.hidden_reason, last_from: lastFrom, snippet,
+    };
+  });
+  return {folders: Object.entries(FOLDERS).map(([id, label]) => ({id, label, count: Number(counts[id] || 0)})), total, governments,
+    matched, page: p, pages: Math.max(1, Math.ceil(matched / size)), threads, note};
 }
 
 /* ---------- one conversation ---------- */
@@ -114,6 +200,63 @@ function eventText(a) {
   return ACTION_TEXT[a.action] || null;
 }
 
+async function threadNeighbours(q, ctx, key, lastAt) {
+  if (!lastAt) return {newer: null, older: null};
+  const t = await schemaTables(q);
+  const ts = new Date(lastAt).toISOString();
+  const domJson = JSON.stringify([...ctx.govOf.entries()].filter(([d]) => d !== 'baycounty.me').map(([d, name]) => ({d, name})));
+  const newerCand = [];
+  const olderCand = [];
+  const run = [];
+  if (t.has_corr) {
+    run.push(
+      q(`select 'c' || id as id, last_at from corr.threads
+         where (published or hidden_reason is not null)
+           and (last_at > $1::timestamptz or (last_at = $1::timestamptz and 'c' || id > $2))
+         order by last_at asc, ('c' || id) asc limit 1`, [ts, key]).then(r => r[0] && newerCand.push(r[0])).catch(() => {}),
+      q(`select 'c' || id as id, last_at from corr.threads
+         where (published or hidden_reason is not null)
+           and (last_at < $1::timestamptz or (last_at = $1::timestamptz and 'c' || id < $2))
+         order by last_at desc, ('c' || id) desc limit 1`, [ts, key]).then(r => r[0] && olderCand.push(r[0])).catch(() => {})
+    );
+  }
+  if (t.has_intake) {
+    run.push(
+      q(`select 'e' || id as id, coalesce(finished_at, logged_at) as last_at from gov.intake_emails
+         where decision in ('accepted', 'refused')
+           and (coalesce(finished_at, logged_at) > $1::timestamptz or (coalesce(finished_at, logged_at) = $1::timestamptz and 'e' || id > $2))
+         order by coalesce(finished_at, logged_at) asc, ('e' || id) asc limit 1`, [ts, key]).then(r => r[0] && newerCand.push(r[0])).catch(() => {}),
+      q(`select 'e' || id as id, coalesce(finished_at, logged_at) as last_at from gov.intake_emails
+         where decision in ('accepted', 'refused')
+           and (coalesce(finished_at, logged_at) < $1::timestamptz or (coalesce(finished_at, logged_at) = $1::timestamptz and 'e' || id < $2))
+         order by coalesce(finished_at, logged_at) desc, ('e' || id) desc limit 1`, [ts, key]).then(r => r[0] && olderCand.push(r[0])).catch(() => {})
+    );
+  }
+  if (t.has_msg) {
+    run.push(
+      q(`with dom as (select d from jsonb_to_recordset($3::jsonb) as x(d text))
+         select 'm' || m.id as id, m.at as last_at from corr.messages m
+         where m.thread_id is null and m.direction = 'in'
+           and ${DOMAIN_EXPR} <> 'baycounty.me'
+           and exists (select 1 from dom gd where ${DOMAIN_EXPR} = gd.d or ${DOMAIN_EXPR} like ('%.' || gd.d))
+           and (m.at > $1::timestamptz or (m.at = $1::timestamptz and 'm' || m.id > $2))
+         order by m.at asc, ('m' || m.id) asc limit 1`, [ts, key, domJson]).then(r => r[0] && newerCand.push(r[0])).catch(() => {}),
+      q(`with dom as (select d from jsonb_to_recordset($3::jsonb) as x(d text))
+         select 'm' || m.id as id, m.at as last_at from corr.messages m
+         where m.thread_id is null and m.direction = 'in'
+           and ${DOMAIN_EXPR} <> 'baycounty.me'
+           and exists (select 1 from dom gd where ${DOMAIN_EXPR} = gd.d or ${DOMAIN_EXPR} like ('%.' || gd.d))
+           and (m.at < $1::timestamptz or (m.at = $1::timestamptz and 'm' || m.id < $2))
+         order by m.at desc, ('m' || m.id) desc limit 1`, [ts, key, domJson]).then(r => r[0] && olderCand.push(r[0])).catch(() => {})
+    );
+  }
+  await Promise.all(run);
+  const cmp = (a, b) => (new Date(a.last_at) - new Date(b.last_at)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  newerCand.sort(cmp);
+  olderCand.sort((a, b) => cmp(b, a));
+  return {newer: newerCand[0] ? newerCand[0].id : null, older: olderCand[0] ? olderCand[0].id : null};
+}
+
 async function thread(q, id) {
   const m = String(id || '').match(/^([cem])(\d{1,12})$/);
   if (!m) throw err('Unknown conversation.', 404);
@@ -129,7 +272,7 @@ async function thread(q, id) {
     const head = {id: key, folder: t.rr_status ? 'requests' : 'letters', subject: t.subject, government: t.government, status: t.rr_status || t.status,
       participants: [{name: US, role: 'Independent public-records site'}, official], started_at: t.created_at, last_at: t.last_at};
     if (!t.published) return {...head, hidden_reason: t.hidden_reason, items: []};
-    const msgs = await q(`select id, direction, from_addr, to_addr, cc, subject, body_text, message_id, in_reply_to, status, attachments, at from corr.messages where thread_id = $1 order by at, id`, [n]);
+    const msgs = await q(`select id, direction, from_addr, to_addr, cc, subject, body_text, message_id, in_reply_to, status, attachments, at from corr.messages where thread_id = $1 order by at, id limit 500`, [n]);
     const officialAddr = String(t.email || '').toLowerCase();
     out = {...head, items: msgs.map(x => {
       const mk = 'm' + x.id;
@@ -156,7 +299,7 @@ async function thread(q, id) {
     if (e.notice_sent && e.notice_text) items.push({type: 'message', id: 'e' + e.id + 'r', direction: 'out', from: {name: US}, to: [staff], at: e.finished_at,
       subject: `Not accepted: records for ${e.government || 'your government'}`, text: R(e.notice_text), attachments: []});
     const shas = files.map(f => f.sha256).filter(Boolean);
-    const trail = shas.length ? await q(`select id, at, action, detail, hash from gov.audit_log where file_sha256 = any($1::text[]) and action not in ('email_logged', 'email_finished') order by id`, [shas]).catch(() => []) : [];
+    const trail = shas.length ? await q(`select id, at, action, detail, hash from gov.audit_log where file_sha256 = any($1::text[]) and action not in ('email_logged', 'email_finished') order by id limit 500`, [shas]).catch(() => []) : [];
     const seen = new Set();
     for (const a of trail) {
       const text = eventText(a);
@@ -177,10 +320,8 @@ async function thread(q, id) {
       items: [{type: 'message', id: key, direction: 'in', from, to: [{name: US}], at: x.at, subject: x.subject, text: R(shown.text), quoted: shown.quoted ? R(String(x.body_text || '').slice(shown.text.length).trim()) : null,
         attachments: attachmentsOf(x.attachments), message_id: x.message_id || null}]};
   }
-  // Neighbours in the full list, for next and previous.
-  const all = await allThreads(q, ctx);
-  const i = all.findIndex(t => t.id === key);
-  return {...out, newer: i > 0 ? all[i - 1].id : null, older: i >= 0 && i < all.length - 1 ? all[i + 1].id : null};
+  const {newer, older} = await threadNeighbours(q, ctx, key, out.last_at);
+  return {...out, newer, older};
 }
 
 module.exports = {list, thread, FOLDERS, eventText};
