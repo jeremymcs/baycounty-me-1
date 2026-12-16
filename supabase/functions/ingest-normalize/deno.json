@@ -1,0 +1,7 @@
+{
+  "imports": {
+    "npm:@supabase/supabase-js@2": "npm:@supabase/supabase-js@2.120.1",
+    "jsr:@std/csv@1": "jsr:@std/csv@1.0.6",
+    "jsr:@std/assert@1": "jsr:@std/assert@1.0.19"
+  }
+}

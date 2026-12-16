@@ -55,16 +55,17 @@ jobs:
         id: gate
         run: |
           if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ vars.MINUTES_PAUSED }}" = "1" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "Paused (MINUTES_PAUSED=1)"; fi
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: steps.gate.outputs.skip != 'true'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: steps.gate.outputs.skip != 'true'
         with:
           python-version: '3.12'
+          cache: pip
       - name: Install tools
         if: steps.gate.outputs.skip != 'true'
         run: |
-          pip install -q 'psycopg[binary]'
+          python -m pip install -q -r requirements.txt
           sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils tesseract-ocr >/dev/null
       - name: Count files in each archive
         if: steps.gate.outputs.skip != 'true' && env.STEP == 'list'

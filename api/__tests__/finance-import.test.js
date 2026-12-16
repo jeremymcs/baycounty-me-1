@@ -1,6 +1,15 @@
 // Tests for the finance import engine: parsing, shape detection, column mapping, normalization and tie-out.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const zlib = require('node:zlib');
+
+const prevFinanceHashSecret = process.env.FINANCE_HASH_SECRET;
+if (!process.env.FINANCE_HASH_SECRET) process.env.FINANCE_HASH_SECRET = 'test-finance-secret-for-ci-only-32ch';
+test.after(() => {
+  if (prevFinanceHashSecret === undefined) delete process.env.FINANCE_HASH_SECRET;
+  else process.env.FINANCE_HASH_SECRET = prevFinanceHashSecret;
+});
+
 const {parseCsv, readGrid} = require('../_finance/parse');
 const {detect} = require('../_finance/detect');
 const {money, date, payeeKey, maskAccount, normalize, fiscalYear} = require('../_finance/normalize');
@@ -155,22 +164,249 @@ test('a forced shape and a manual column mapping win over detection', () => {
   assert.equal(out.records[0].amount, 100);
 });
 
+function buildZip(entries) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const e of entries) {
+    const nameBuf = Buffer.from(e.name, 'utf8');
+    const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data || '', 'utf8');
+    const method = e.method ?? 8;
+    const comp = e.compressed ?? (method === 8 ? zlib.deflateRawSync(raw) : raw);
+    const crc = e.crc ?? zlib.crc32(raw);
+    const uncompSize = e.uncompSize ?? raw.length;
+    const flags = e.flags ?? 0x0800;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(flags, 6);
+    lfh.writeUInt16LE(method, 8);
+    lfh.writeUInt32LE(crc >>> 0, 14);
+    lfh.writeUInt32LE(comp.length, 18);
+    lfh.writeUInt32LE(uncompSize, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(flags, 8);
+    cd.writeUInt16LE(method, 10);
+    cd.writeUInt32LE(crc >>> 0, 16);
+    cd.writeUInt32LE(comp.length, 20);
+    cd.writeUInt32LE(uncompSize, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(offset, 42);
+
+    localParts.push(lfh, nameBuf, comp);
+    cdParts.push(cd, nameBuf);
+    offset += lfh.length + nameBuf.length + comp.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+function buildMinimalXlsx({sheets, sharedStrings = [], stylesXml, date1904 = false}) {
+  const wbSheets = sheets.map((s, i) => `<sheet name="${s.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('');
+  const rels = sheets.map((s, i) =>
+    `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('');
+  const entries = [
+    {
+      name: '[Content_Types].xml',
+      data: '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>',
+    },
+    {
+      name: 'xl/workbook.xml',
+      data: `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${date1904 ? '<workbookPr date1904="1"/>' : ''}<sheets>${wbSheets}</sheets></workbook>`,
+    },
+    {
+      name: 'xl/_rels/workbook.xml.rels',
+      data: `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`,
+    },
+  ];
+  if (sharedStrings.length) {
+    entries.push({
+      name: 'xl/sharedStrings.xml',
+      data: `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${sharedStrings.join('')}</sst>`,
+    });
+  }
+  if (stylesXml) {
+    entries.push({name: 'xl/styles.xml', data: stylesXml});
+  }
+  sheets.forEach((s, i) => {
+    entries.push({name: `xl/worksheets/sheet${i + 1}.xml`, data: s.xml});
+  });
+  return buildZip(entries);
+}
+
 test('Excel workbook round trip with real dates and numbers', async () => {
-  const ExcelJS = require('exceljs');
-  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Register');
-  ws.addRow(['Lynn Haven check register']);
-  ws.addRow(['Check Date', 'Check No', 'Payee', 'Amount']);
-  ws.addRow([new Date(Date.UTC(2025, 9, 2)), 50101, 'Gulf Power', 12500]);
-  ws.addRow([new Date(Date.UTC(2025, 9, 3)), 50102, 'Acme', {formula: '100+250', result: 350}]);
-  ws.addRow(['', '', 'Grand Total', 12850]);
-  const buf = Buffer.from(await wb.xlsx.writeBuffer());
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+    <numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts>
+    <cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/></cellXfs>
+  </styleSheet>`;
+  const sharedStrings = [
+    '<si><t>Lynn Haven check register</t></si>',
+    '<si><t>Check Date</t></si>',
+    '<si><t>Check No</t></si>',
+    '<si><t>Payee</t></si>',
+    '<si><t>Amount</t></si>',
+    '<si><r><t xml:space="preserve">Gulf </t></r><r><rPr><b/></rPr><t>Power</t></r><rPh sb="0" eb="1"><t>ignored</t></rPh></si>',
+    '<si><t>Acme</t></si>',
+    '<si><t>Grand Total</t></si>',
+  ];
+  const emptySheet = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Cover</t></is></c></row></sheetData></worksheet>';
+  // Excel serial dates: 45932 = 2025-10-02, 45933 = 2025-10-03
+  const registerSheet = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+    <row r="1"><c r="A1" t="s"><v>0</v></c></row>
+    <row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" t="s"><v>2</v></c><c r="C2" t="s"><v>3</v></c><c r="D2" t="s"><v>4</v></c></row>
+    <row r="3"><c r="A3" s="1"><v>45932</v></c><c r="B3"><v>50101</v></c><c r="C3" t="s"><v>5</v></c><c r="D3"><v>12500</v></c></row>
+    <row r="4"><c r="A4" s="2"><v>45933</v></c><c r="B4"><v>50102</v></c><c r="C4" t="s"><v>6</v></c><c r="D4" t="n"><f>100+250</f><v>350</v></c></row>
+    <row r="5"><c r="C5" t="s"><v>7</v></c><c r="D5"><v>12850</v></c></row>
+  </sheetData></worksheet>`;
+  const buf = buildMinimalXlsx({
+    sheets: [{name: 'Cover', xml: emptySheet}, {name: 'Register', xml: registerSheet}],
+    sharedStrings,
+    stylesXml,
+  });
   const grid = await readGrid('register.xlsx', buf);
+  assert.equal(grid.sheet, 'Register');
   const det = detect(grid.rows), out = normalize(det.shape, grid.rows, det);
   assert.equal(det.shape, 'disbursements');
   assert.equal(out.records[0].paid_on, '2025-10-02');
   assert.equal(out.records[0].doc_no, '50101');
+  assert.equal(out.records[0].payee, 'Gulf Power');
+  assert.equal(out.records[1].paid_on, '2025-10-03');
   assert.equal(out.records[1].amount, 350);
   assert.equal(out.tie.status, 'ties');
+});
+
+test('XLSX parser handles inline strings, formula strings, booleans, errors, ISO dates, 1904 dates, and sparse cells', async () => {
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+    <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
+  </styleSheet>`;
+  const ws = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><r><t xml:space="preserve">  City </t></r><r><t>Hall &amp; Co  </t></r></is></c>
+      <c r="C1" t="str"><f>"A"&amp;"B"</f><v>AB</v></c>
+      <c r="D1" t="b"><v>1</v></c>
+      <c r="E1" t="e"><f>1/0</f><v>#DIV/0!</v></c>
+      <c r="F1" t="d"><v>2026-09-30T00:00:00.000Z</v></c>
+      <c r="G1" s="1"><v>44470</v></c>
+    </row>
+  </sheetData></worksheet>`;
+  const buf = buildMinimalXlsx({
+    sheets: [{name: 'Data', xml: ws}],
+    stylesXml,
+    date1904: true,
+  });
+  const grid = await readGrid('sparse.xlsx', buf);
+  assert.equal(grid.rows.length, 1);
+  assert.equal(grid.rows[0][0], 'City Hall & Co');
+  assert.equal(grid.rows[0][1], '');
+  assert.equal(grid.rows[0][2], 'AB');
+  assert.equal(grid.rows[0][3], true);
+  assert.equal(grid.rows[0][4], '');
+  assert.equal(grid.rows[0][5].toISOString().slice(0, 10), '2026-09-30');
+  assert.equal(grid.rows[0][6].toISOString().slice(0, 10), '2025-10-02');
+});
+
+test('XLSX parser rejects zip bombs, path traversal, XXE, encryption, and corrupt ZIPs', async () => {
+  await assert.rejects(readGrid('bad.xlsx', Buffer.from('PK\x03\x04not-a-real-zip')), /Invalid \.xlsx/);
+
+  const validEntry = Buffer.from('<worksheet><sheetData/></worksheet>');
+  const badCrc = buildZip([{name: 'xl/worksheets/sheet1.xml', data: validEntry, crc: 0xdeadbeef}]);
+  await assert.rejects(readGrid('crc.xlsx', badCrc), /CRC-32 mismatch/);
+
+  const encrypted = buildZip([{name: 'xl/worksheets/sheet1.xml', data: validEntry, flags: 0x0801}]);
+  await assert.rejects(readGrid('enc.xlsx', encrypted), /Encrypted/);
+
+  const traversal = buildZip([{name: '../../etc/passwd', data: 'root'}]);
+  await assert.rejects(readGrid('slip.xlsx', traversal), /Unsafe path/);
+
+  const xxe = buildMinimalXlsx({
+    sheets: [{
+      name: 'S1',
+      xml: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "boom">]><worksheet><sheetData><row><c t="inlineStr"><is><t>&xxe;</t></is></c></row></sheetData></worksheet>',
+    }],
+  });
+  await assert.rejects(readGrid('xxe.xlsx', xxe), /Unsafe XML/);
+
+  const hugeZeros = Buffer.alloc(2 * 1024 * 1024, 0);
+  const ratioBomb = buildZip([{name: 'xl/worksheets/sheet1.xml', data: hugeZeros}]);
+  await assert.rejects(readGrid('ratio-bomb.xlsx', ratioBomb), /compression ratio|safety/);
+
+  const entrySizeBomb = buildZip([{
+    name: 'xl/worksheets/sheet1.xml',
+    data: Buffer.from('<worksheet/>'),
+    compressed: zlib.deflateRawSync(Buffer.alloc(33 * 1024 * 1024, 65)),
+    uncompSize: 33 * 1024 * 1024,
+  }]);
+  await assert.rejects(readGrid('entry-bomb.xlsx', entrySizeBomb), /size limit|safety/);
+
+  const totalSizeBomb = buildZip([
+    {name: 'xl/worksheets/sheet1.xml', data: validEntry, uncompSize: 30 * 1024 * 1024},
+    {name: 'xl/worksheets/sheet2.xml', data: validEntry, uncompSize: 30 * 1024 * 1024},
+    {name: 'xl/worksheets/sheet3.xml', data: validEntry, uncompSize: 10 * 1024 * 1024},
+  ]);
+  await assert.rejects(readGrid('total-bomb.xlsx', totalSizeBomb), /total uncompressed size|safety/);
+
+  const xxeSst = buildMinimalXlsx({
+    sheets: [{name: 'S1', xml: '<?xml version="1.0"?><worksheet><sheetData/></worksheet>'}],
+    sharedStrings: ['<!DOCTYPE sst [<!ENTITY x "y">]><si><t>&x;</t></si>'],
+  });
+  await assert.rejects(readGrid('xxe-sst.xlsx', xxeSst), /Unsafe XML/);
+
+  const spoofedBomb = buildZip([{
+    name: 'xl/worksheets/sheet1.xml',
+    data: Buffer.from('<worksheet/>'),
+    compressed: zlib.deflateRawSync(Buffer.alloc(33 * 1024 * 1024, 65)),
+    uncompSize: 12,
+  }]);
+  await assert.rejects(readGrid('spoof-bomb.xlsx', spoofedBomb), /size limit|safety/);
+
+  const tooMany = Array.from({length: 505}, (_, i) => ({name: `xl/worksheets/s${i}.xml`, data: '<worksheet><sheetData/></worksheet>', method: 0}));
+  await assert.rejects(readGrid('many.xlsx', buildZip(tooMany)), /too many ZIP entries/);
+});
+
+test('cellValue preserves Date, formula result, richText, text, and error handling', () => {
+  const {cellValue} = require('../_finance/parse');
+  const d = new Date(Date.UTC(2025, 9, 2));
+  assert.equal(cellValue(d), d);
+  assert.equal(cellValue({formula: '1+1', result: 2}), 2);
+  assert.equal(cellValue({richText: [{text: 'Gulf '}, {text: 'Power'}]}), 'Gulf Power');
+  assert.equal(cellValue({text: 'Hello'}), 'Hello');
+  assert.equal(cellValue({error: '#DIV/0!'}), '');
+  assert.equal(cellValue(null), '');
+});
+
+test('pipeline.prepare extracts sheet name and Date as-of title from XLSX budget workbook', async () => {
+  const {prepare} = require('../_finance/pipeline');
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+    <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
+  </styleSheet>`;
+  const ws = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Period ending</t></is></c><c r="B1" s="1"><v>46112</v></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>Department</t></is></c><c r="B2" t="inlineStr"><is><t>Account</t></is></c><c r="C2" t="inlineStr"><is><t>Description</t></is></c><c r="D2" t="inlineStr"><is><t>Amended Budget</t></is></c><c r="E2" t="inlineStr"><is><t>YTD Actual</t></is></c></row>
+    <row r="3"><c r="A3" t="inlineStr"><is><t>Fleet</t></is></c><c r="B3" t="inlineStr"><is><t>001-0590</t></is></c><c r="C3" t="inlineStr"><is><t>Fuel</t></is></c><c r="D3"><v>80000</v></c><c r="E3"><v>70000</v></c></row>
+  </sheetData></worksheet>`;
+  const buf = buildMinimalXlsx({sheets: [{name: 'Budget', xml: ws}], stylesXml});
+  const out = await prepare(buf, 'bva.xlsx');
+  assert.equal(out.sheet, 'Budget');
+  assert.equal(out.shape, 'budget');
+  assert.equal(out.ok, true);
+  assert.equal(out.periodEnd, '2026-03-31');
+  assert.equal(out.fiscalYear, 2026);
+  assert.equal(out.records.length, 1);
 });
 
 test('PDF and old .xls get a clear message', async () => {

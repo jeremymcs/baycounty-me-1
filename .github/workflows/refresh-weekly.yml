@@ -21,12 +21,13 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
-      - uses: useblacksmith/checkout@v1
-      - uses: actions/setup-python@v5
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
+          cache: pip
       - name: Install build dependencies
-        run: pip install shapely
+        run: python -m pip install -r requirements.txt
       - name: Fetch FEMA Public Assistance ledger (OpenFEMA)
         id: fetch_fema_ledger
         continue-on-error: true
@@ -82,9 +83,7 @@ jobs:
           cd ../site && python build_site.py > /dev/null
       - name: SEO check
         working-directory: site
-        run: |
-          if ! python seo_audit.py > "$RUNNER_TEMP/seo.txt"; then echo "::warning title=SEO check::seo_audit.py found errors; see the log"; fi
-          tail -25 "$RUNNER_TEMP/seo.txt"
+        run: python seo_audit.py
       - name: Commit if changed
         id: commit_and_push
         run: |
