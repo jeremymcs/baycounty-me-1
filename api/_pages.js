@@ -83,6 +83,7 @@ const PAGES = {
   '/data-sources': {datasets: ['data-sources', 'data-source-sites', 'data-freshness', 'checkbook-payments', 'budget-actuals', 'contracts',
     'salary-positions', 'board-appointments', 'fee-changes'], endpoints: ['/import-progress', '/records-sent']},
   '/privacy': {none: 'privacy policy'},
+  '/terms': {none: 'terms of service'},
   '/connections': {datasets: ['connections-payees', 'connections-payments', 'connections-links', 'connections-gifts', 'money-map-gifts', 'money-map-contracts', 'money-map-votes', 'donor-votes']},
   '/public-money/vendors': {datasets: ['vendors-directory', 'contracts', 'vendor-payments', 'cra-payments', 'campaign-contributions-2026', 'entity-profiles', 'entity-connections'],
     endpoints: ['/entities/{id}']},

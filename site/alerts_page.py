@@ -142,7 +142,7 @@ def alerts_page(out_dir):
     <label class="cf-f"><span>Email</span><input name="email" type="email" autocomplete="email" required maxlength="200" placeholder="you@example.com"></label>
     <label class="cf-hp" aria-hidden="true">Website <input name="website" type="text" tabindex="-1" autocomplete="off"></label>
     <div class="cf-go"><button type="submit">Sign up</button><p class="cf-msg" id="alMsg" role="status" aria-live="polite"></p></div>
-    <p class="cf-note">We'll email you a link to confirm first. Your address is used only for these updates, never shared or published, and every email has a one-click unsubscribe. Emails come from hello@baycounty.me.</p>
+    <p class="cf-note">We'll email you a link to confirm first. Your address is used only for these updates, never shared or published, and every email has links to unsubscribe or permanently delete your email data. Emails come from hello@baycounty.me. See <a href="/terms">Terms of use</a> and <a href="/privacy">Privacy Policy</a>.</p>
   </form>
   <section class="tx-sec" id="rules"><div class="sec-hd"><h2>Alerts for one thing</h2></div>
     <p>Get an email only when something specific shows up: a big contract, a vote by a board member, a street name on an agenda, or a new campaign report. We check every morning.</p>
@@ -162,7 +162,7 @@ def alerts_page(out_dir):
       <label class="cf-f"><span>Email</span><input name="email" type="email" autocomplete="email" required maxlength="200" placeholder="you@example.com"></label>
       <label class="cf-hp" aria-hidden="true">Website <input name="website" type="text" tabindex="-1" autocomplete="off"></label>
       <div class="cf-go"><button type="submit">Set up alert</button><p class="cf-msg" id="rlMsg" role="status" aria-live="polite"></p></div>
-      <p class="cf-note">We'll email you a link to confirm first. Keyword alerts read agenda item titles where the board posts them as text; PDF-only agendas are matched on the meeting title. A match only means a record mentions what you asked about.</p>
+      <p class="cf-note">We'll email you a link to confirm first. Keyword alerts read agenda item titles where the board posts them as text; PDF-only agendas are matched on the meeting title. A match only means a record mentions what you asked about. See <a href="/terms">Terms of use</a> and <a href="/privacy">Privacy Policy</a>.</p>
     </form></section>
   <section class="tx-sec method"><div class="sec-hd"><h2 id="what">What you'll get</h2></div><ul class="plain">
     <li><b>This week in Bay County</b> (countywide, Mondays): events happening that week, public meetings, and the votes and contracts added the week before. <a href="/this-week">See this week's</a>.</li>

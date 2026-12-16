@@ -79,6 +79,7 @@ public enum SitePages {
         "/about": .native("About"),
         "/data-sources": .dataset("data-sources"),
         "/privacy": .web("privacy page"),
+        "/terms": .web("terms of service"),
         "/people": .native("People"),
     ]
 

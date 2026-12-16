@@ -288,6 +288,8 @@ struct MoreView: View {
             } header: { Text("Safety") }
             Section {
                 Link(destination: URL(string: "https://baycounty.me/staff")!) { Label("Open the full workspace on the web", systemImage: "safari") }
+                Link(destination: URL(string: "https://baycounty.me/terms")!) { Label("Terms of use", systemImage: "doc.plaintext") }
+                Link(destination: URL(string: "https://baycounty.me/privacy")!) { Label("Privacy", systemImage: "hand.raised") }
                 Link(destination: URL(string: "mailto:hello@baycounty.me")!) { Label("Get help", systemImage: "questionmark.circle") }
             }
             Section {

@@ -203,6 +203,8 @@ fun AboutScreen() {
                 CardList {
                     WebRow("Send a correction", "${BayCountyClient.SITE}/about#contact", symbol = "exclamationmark.bubble")
                     RowDivider(50.dp)
+                    WebRow("Terms of use", "${BayCountyClient.SITE}/terms", symbol = "doc.plaintext")
+                    RowDivider(50.dp)
                     WebRow("Privacy", "${BayCountyClient.SITE}/privacy", symbol = "hand.raised")
                     RowDivider(50.dp)
                     WebRow("Sources and method", "${BayCountyClient.SITE}/about", symbol = "doc.text")
@@ -210,7 +212,7 @@ fun AboutScreen() {
                     WebRow("baycounty.me", BayCountyClient.SITE, symbol = "safari")
                 }
                 Text(
-                    "No ads and no tracking. The address saved on My Address stays on your phone. A My home account keeps only your email, home address and first name, to show what's near you, and you can delete it any time.",
+                    "No ads and no tracking. The address saved on My Address stays on your phone. A My home account keeps only your email, home address and first name, to show what's near you, and deleting it erases it everywhere.",
                     style = T.caption, color = Brand.secondary, modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }

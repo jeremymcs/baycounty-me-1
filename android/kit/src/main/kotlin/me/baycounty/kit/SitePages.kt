@@ -82,6 +82,7 @@ object SitePages {
         "/about" to Coverage.Native("About"),
         "/data-sources" to Coverage.Dataset("data-sources"),
         "/privacy" to Coverage.Web("privacy page"),
+        "/terms" to Coverage.Web("terms of service"),
         "/people" to Coverage.Native("People"),
     )
 

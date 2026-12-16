@@ -171,8 +171,13 @@ private fun SignInCard() {
                 RowLabel("Alerts for your street", "Evacuation orders for your zone and boil-water notices for your city", "bell", chevron = false)
             }
         }
-        Text("Your email and home address are kept private and never shown on the site. Delete your account any time in Settings.",
+        Text("By signing in, you agree to our Terms of use and Privacy Policy. Your email and home address are kept private and never shown on the site. Delete your account any time in Settings.",
             style = T.footnote, color = Brand.secondary)
+        CardList {
+            WebRow("Terms of use", "${me.baycounty.kit.BayCountyClient.SITE}/terms", symbol = "doc.plaintext")
+            RowDivider(50.dp)
+            WebRow("Privacy", "${me.baycounty.kit.BayCountyClient.SITE}/privacy", symbol = "hand.raised")
+        }
     }
 }
 
@@ -440,13 +445,13 @@ fun AccountSettingsScreen() {
                 }
             }
         }
-        item { Text("Deleting removes your email, home and choices for good.", style = T.footnote, color = Brand.secondary) }
+        item { Text("Deleting removes your email, home, choices, any linked realtor profile and email alert subscriptions for good.", style = T.footnote, color = Brand.secondary) }
         Account.error?.let { e -> item { Text(e, style = T.footnote, color = Brand.salmon) } }
     }
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
         title = { Text("Delete your account?") },
-        text = { Text("Your email, home and choices are removed. This can't be undone.") },
+        text = { Text("Your email, home, choices and any linked realtor profile or email alert subscriptions are removed. This can't be undone.") },
         confirmButton = { TextButton({ confirmDelete = false; scope.launch { Account.deleteAccount(context); nav.pop(); nav.pop() } }) { Text("Delete account", color = Brand.salmon) } },
         dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } },
     )

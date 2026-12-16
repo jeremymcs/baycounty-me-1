@@ -136,8 +136,13 @@ private struct SignInCard: View {
                 RowLabel(title: "Alerts for your street", detail: "Evacuation orders for your zone and boil-water notices for your city", symbol: "bell")
             }
         }
-        Text("Your email and home address are kept private and never shown on the site. Delete your account any time in Settings.")
+        Text("By signing in, you agree to our Terms of use and Privacy Policy. Your email and home address are kept private and never shown on the site. Delete your account any time in Settings.")
             .font(.footnote).foregroundStyle(.secondary)
+        CardList {
+            WebRow(title: "Terms of use", symbol: "doc.plaintext", url: URL(string: "https://baycounty.me/terms"))
+            RowDivider(inset: 50)
+            WebRow(title: "Privacy", symbol: "hand.raised", url: URL(string: "https://baycounty.me/privacy"))
+        }
     }
 
     private func primary(_ t: String) -> some View {
@@ -412,7 +417,7 @@ struct AccountSettingsView: View {
                 Section {
                     Button("Sign out") { Task { await account.signOut(); dismiss() } }
                     Button("Delete account", role: .destructive) { confirmDelete = true }
-                } footer: { Text("Deleting removes your email, home and choices for good.") }
+                } footer: { Text("Deleting removes your email, home, choices, any linked realtor profile and email alert subscriptions for good.") }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -422,7 +427,7 @@ struct AccountSettingsView: View {
             }
             .confirmationDialog("Delete your account?", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Delete account", role: .destructive) { Task { await account.deleteAccount(); dismiss() } }
-            } message: { Text("Your email, home and choices are removed. This can't be undone.") }
+            } message: { Text("Your email, home, choices and any linked realtor profile or email alert subscriptions are removed. This can't be undone.") }
             .onAppear { prefs = account.me?.prefs; name = account.me?.user.firstName ?? "" }
         }
     }

@@ -120,11 +120,12 @@ struct AboutView: View {
             }
             Section {
                 WebLink(title: "Send a correction", symbol: "exclamationmark.bubble", url: URL(string: "https://baycounty.me/about#contact"))
+                WebLink(title: "Terms of use", symbol: "doc.plaintext", url: URL(string: "https://baycounty.me/terms"))
                 WebLink(title: "Privacy", symbol: "hand.raised", url: URL(string: "https://baycounty.me/privacy"))
                 WebLink(title: "Sources and method", symbol: "doc.text", url: URL(string: "https://baycounty.me/about"))
                 WebLink(title: "baycounty.me", symbol: "safari", url: URL(string: "https://baycounty.me"))
             } footer: {
-                Text("No ads and no tracking. The address saved on My Address stays on your phone. A My home account keeps only your email, home address and first name, to show what's near you, and you can delete it any time.")
+                Text("No ads and no tracking. The address saved on My Address stays on your phone. A My home account keeps only your email, home address and first name, to show what's near you, and deleting it erases it everywhere.")
             }
             Section { PoweredByFlux() }.listRowBackground(Color.clear)
         }

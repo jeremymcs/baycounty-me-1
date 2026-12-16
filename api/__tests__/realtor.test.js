@@ -85,3 +85,69 @@ test('a signed-in account that is not an agent is told why and offered the conso
   assert.deepEqual(R.joinState({email: 'res@sample.example'}, null), {email: 'res@sample.example', agent_status: null, signup: 'open'});
   assert.equal(R.joinState({email: 'res@sample.example'}, {status: 'pending'}).agent_status, 'pending');
 });
+
+function mockRes() {
+  return {
+    code: 200,
+    headers: {},
+    setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
+    status(c) { this.code = c; return this; },
+    json(b) { this.body = b; return this; },
+    send(b) { this.body = b; return this; },
+    end() { return this; },
+  };
+}
+
+test('realtor join and delete_account record terms_accepted_at and erase realtor.logins + realtor.agents atomically', async () => {
+  const dbPath = require.resolve('../_db'), accPath = require.resolve('../_account'), realPath = require.resolve('../_realtor');
+  const realDb = require.cache[dbPath], realAcc = require.cache[accPath], realRealtor = require.cache[realPath];
+  const queries = [];
+  let agentRow = null;
+  let missingFn = false;
+  require.cache[dbPath] = {id: dbPath, filename: dbPath, loaded: true, exports: {
+    hasDb: () => true,
+    q: async (sql, params) => {
+      queries.push([sql, params]);
+      if (/update account\.sessions/.test(sql)) return [{id: 'u1', email: 'agent@sample.example', status: 'active', client: 'web', token_hash: 'th1'}];
+      if (/select \* from realtor\.agents where email = \$1/.test(sql)) return agentRow ? [agentRow] : [];
+      if (/insert into realtor\.agents/.test(sql)) {
+        agentRow = {id: 'a1', email: params[0], status: params[1] || 'active', place_id: 'fl-bay', reports_run: 0, created_at: '2026-12-16'};
+        return [agentRow];
+      }
+      if (/select realtor\.erase_agent/.test(sql) && missingFn) throw Object.assign(new Error('fn missing'), {code: '42883'});
+      return [];
+    },
+  }};
+  delete require.cache[accPath];
+  delete require.cache[realPath];
+  try {
+    const R2 = require('../_realtor');
+    const hdrs = {origin: 'https://baycounty.me', 'x-bcm-agent': '1', cookie: 'bcm_user=' + 'b'.repeat(32)};
+
+    const resJoin = mockRes();
+    await R2({method: 'POST', query: {action: 'join'}, headers: hdrs, body: {}}, resJoin);
+    assert.equal(resJoin.code, 200);
+    assert.equal(resJoin.body.agent.email, 'agent@sample.example');
+    assert.ok(queries.some(([s]) => /insert into realtor\.agents \(email, status, terms_accepted_at\)/.test(s)));
+    assert.ok(queries.some(([s]) => /update realtor\.agents set last_login_at = now\(\), login_count = login_count \+ 1, terms_accepted_at = coalesce\(terms_accepted_at, now\(\)\)/.test(s)));
+
+    queries.length = 0;
+    const resDel = mockRes();
+    await R2({method: 'POST', query: {action: 'delete_account'}, headers: hdrs, body: {}}, resDel);
+    assert.equal(resDel.code, 200);
+    assert.deepEqual(resDel.body, {ok: true, deleted: true});
+    assert.ok(queries.some(([s, p]) => /select realtor\.erase_agent\(\$1, \$2\)/.test(s) && p[0] === 'a1' && p[1] === 'agent@sample.example'));
+
+    queries.length = 0; missingFn = true;
+    const resDelFallback = mockRes();
+    await R2({method: 'POST', query: {action: 'delete_account'}, headers: hdrs, body: {}}, resDelFallback);
+    assert.equal(resDelFallback.code, 200);
+    assert.ok(queries.some(([s]) => /delete from realtor\.logins where lower\(email\) = lower\(\$1\)/.test(s)));
+    assert.ok(queries.some(([s]) => /delete from realtor\.agents where id = \$1/.test(s)));
+  } finally {
+    if (realDb) require.cache[dbPath] = realDb; else delete require.cache[dbPath];
+    if (realAcc) require.cache[accPath] = realAcc; else delete require.cache[accPath];
+    if (realRealtor) require.cache[realPath] = realRealtor; else delete require.cache[realPath];
+  }
+});
+

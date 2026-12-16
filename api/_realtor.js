@@ -213,9 +213,21 @@ async function handler(req, res) {
       const used = await q('insert into realtor.logins (nonce, email) values ($1, $2) on conflict (nonce) do nothing returning nonce', [t.n, t.e]);
       if (!used.length) return fail();
       let a = await agentByEmail(t.e);
-      if (!a && (signupMode() === 'open' || admins().includes(t.e))) a = (await q(`insert into realtor.agents (email) values ($1) on conflict (email) do update set email = excluded.email returning *`, [t.e]))[0];
+      if (!a && (signupMode() === 'open' || admins().includes(t.e))) {
+        try {
+          a = (await q(`insert into realtor.agents (email, terms_accepted_at) values ($1, now()) on conflict (email) do update set terms_accepted_at = coalesce(realtor.agents.terms_accepted_at, now()) returning *`, [t.e]))[0];
+        } catch (e) {
+          if (e.code !== '42703') throw e;
+          a = (await q(`insert into realtor.agents (email) values ($1) on conflict (email) do update set email = excluded.email returning *`, [t.e]))[0];
+        }
+      }
       if (!a || a.status !== 'active') return fail();
-      await q('update realtor.agents set last_login_at = now(), login_count = login_count + 1 where id = $1', [a.id]);
+      try {
+        await q('update realtor.agents set last_login_at = now(), login_count = login_count + 1, terms_accepted_at = coalesce(terms_accepted_at, now()) where id = $1', [a.id]);
+      } catch (e) {
+        if (e.code !== '42703') throw e;
+        await q('update realtor.agents set last_login_at = now(), login_count = login_count + 1 where id = $1', [a.id]);
+      }
       if (!(await upgrade(res, {agent: a}))) setCookie(res, makeToken({kind: 'agent', id: a.id, exp: Date.now() + SESSION_DAYS * 864e5}), SESSION_DAYS * 86400);
       res.setHeader('Location', '/realtor'); return res.status(303).end();
     }
@@ -234,10 +246,20 @@ async function handler(req, res) {
       let a = w.agent;
       if (!a) {
         const open = signupMode() === 'open' || admins().includes(w.user.email);
-        a = (await q(`insert into realtor.agents (email, status) values ($1, $2) on conflict (email) do update set email = excluded.email returning *`, [w.user.email, open ? 'active' : 'pending']))[0];
+        try {
+          a = (await q(`insert into realtor.agents (email, status, terms_accepted_at) values ($1, $2, now()) on conflict (email) do update set terms_accepted_at = coalesce(realtor.agents.terms_accepted_at, now()) returning *`, [w.user.email, open ? 'active' : 'pending']))[0];
+        } catch (e) {
+          if (e.code !== '42703') throw e;
+          a = (await q(`insert into realtor.agents (email, status) values ($1, $2) on conflict (email) do update set email = excluded.email returning *`, [w.user.email, open ? 'active' : 'pending']))[0];
+        }
       }
       if (a.status !== 'active') return res.status(403).json({error: a.status === 'paused' ? 'Realtor access is paused for this account. Write to hello@baycounty.me.' : 'Thanks. BayCounty.me will turn on the realtor console for this account soon.', account: joinState(w.user, a)});
-      await q('update realtor.agents set last_login_at = now(), login_count = login_count + 1 where id = $1', [a.id]);
+      try {
+        await q('update realtor.agents set last_login_at = now(), login_count = login_count + 1, terms_accepted_at = coalesce(terms_accepted_at, now()) where id = $1', [a.id]);
+      } catch (e) {
+        if (e.code !== '42703') throw e;
+        await q('update realtor.agents set last_login_at = now(), login_count = login_count + 1 where id = $1', [a.id]);
+      }
       return res.status(200).json(await me(a));
     }
     const agent = w.active;
@@ -279,10 +301,17 @@ async function handler(req, res) {
       return res.status(200).json({ok: true});
     }
     if (action === 'delete_account') {
-      // Deletes the realtor profile only; the person stays signed in to their BayCounty.me account.
-      await q('delete from realtor.agents where id = $1', [agent.id]);
+      // Deletes the realtor profile and its login nonces; the person stays signed in to their BayCounty.me account.
+      try {
+        await q('select realtor.erase_agent($1, $2)', [agent.id, agent.email]);
+      } catch (e) {
+        if (e.code !== '42883') throw e;
+        const ignoreMissing = err => { if (err.code !== '42P01') throw err; };
+        await q('delete from realtor.logins where lower(email) = lower($1)', [agent.email]).catch(ignoreMissing);
+        await q('delete from realtor.agents where id = $1', [agent.id]);
+      }
       if (w.legacy) setCookie(res, '', 0);
-      return res.status(200).json({ok: true});
+      return res.status(200).json({ok: true, deleted: true});
     }
     throw bad('Unknown action.', 404);
   } catch (e) {

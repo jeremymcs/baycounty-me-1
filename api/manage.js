@@ -29,7 +29,7 @@ async function rules(email) {
   try {
     const db = require('./_db');
     if (!db.hasDb()) return [];
-    return await db.q(`select id, rule_type, params, confirmed from alerts.subscriptions where email = $1 and unsubscribed_at is null order by created_at`, [email]);
+    return await db.q(`select id, rule_type, params, confirmed from alerts.subscriptions where lower(email) = lower($1) and unsubscribed_at is null order by created_at limit 200`, [email]);
   } catch (e) { console.error('manage: rules', e.message); return []; }
 }
 const describeRule = r => require('./_rules').describe(r.rule_type, r.params || {});
@@ -59,11 +59,27 @@ async function unsubscribeAll(email, key) {
     await resend(`/contacts/${enc(email)}`, 'PATCH', {unsubscribed: true}, key);
     await Promise.all([...now.govs.map(g => GOVS[g][1]), ALL_SEGMENT].map(id => resend(`/contacts/${enc(email)}/segments/${id}`, 'DELETE', null, key)));
   }
-  try { const db = require('./_db'); if (db.hasDb()) await db.q('update alerts.subscriptions set unsubscribed_at = now() where email = $1 and unsubscribed_at is null', [email]); }
+  try { const db = require('./_db'); if (db.hasDb()) await db.q('update alerts.subscriptions set unsubscribed_at = now() where lower(email) = lower($1) and unsubscribed_at is null', [email]); }
   catch (e) { console.error('manage: unsubscribe rules', e.message); }
 }
 
+async function eraseSubscriber(email, key) {
+  const db = require('./_db');
+  if (db.hasDb()) {
+    try {
+      await db.q('select alerts.erase_subscriber($1)', [email]);
+    } catch (e) {
+      if (e.code !== '42883') throw e;
+      await db.q('delete from alerts.outbox where lower(email) = lower($1)', [email]);
+      await db.q('delete from alerts.subscriptions where lower(email) = lower($1)', [email]);
+    }
+  }
+  const r = await resend(`/contacts/${enc(String(email).toLowerCase())}`, 'DELETE', null, key);
+  if (!r.ok && r.status !== 404) throw new Error(`Resend ${r.status}`);
+}
+
 const MSG = {saved: 'Saved. You’ll get the weekly emails checked below.', stopped: 'You’re unsubscribed from every BayCounty.me email. You can sign up again any time.',
+  erased: 'Your email address, alert subscriptions and queued alerts have been permanently deleted.',
   removed: 'That alert is turned off.', error: 'Something went wrong. Please try again.', sent: 'If that address gets BayCounty.me email, a link to manage it is on its way.'};
 
 function linkForm(note) {
@@ -84,7 +100,8 @@ async function manageView(tok, p, msg) {
   return page('Manage your alerts', `<h1>Manage your BayCounty.me emails</h1><p>For ${esc(p.e)}</p>${msg && MSG[msg] ? `<p class="note">${esc(MSG[msg])}</p>` : ''}
 <h2>Weekly updates</h2><form method="post" action="/api/manage">${hidden('save')}<div class="opts">${boxes}</div><button type="submit">Save</button></form>
 ${ruleList}<p style="margin-top:16px">Want an alert for a vote, a contract, a street name or a candidate? <a href="/alerts#rules">Set one up on the alerts page</a>.</p>
-<h2>Stop everything</h2><form method="post" action="/api/manage">${hidden('unsubscribe')}<button type="submit" class="plain">Unsubscribe from all BayCounty.me emails</button></form>`);
+<h2>Stop everything</h2><form method="post" action="/api/manage">${hidden('unsubscribe')}<button type="submit" class="plain">Unsubscribe from all BayCounty.me emails</button></form>
+<h2>Delete my email data</h2><p>Permanently erase your email address, rule alerts, delivery queue and newsletter contact record from BayCounty.me.</p><form method="post" action="/api/manage">${hidden('erase')}<button type="submit" class="plain">Permanently delete my email data</button></form>`);
 }
 
 module.exports = async (req, res) => {
@@ -136,9 +153,10 @@ module.exports = async (req, res) => {
       return back(b.t, 'saved');
     }
     if (b.action === 'unsubscribe') { await unsubscribeAll(p.e, KEY()); return back(b.t, 'stopped'); }
+    if (b.action === 'erase') { await eraseSubscriber(p.e, KEY()); return back(b.t, 'erased'); }
     if (b.action === 'remove_rule') {
       const db = require('./_db');
-      await db.q('update alerts.subscriptions set unsubscribed_at = now() where id = $1 and email = $2', [parseInt(b.id, 10) || 0, p.e]);
+      await db.q('update alerts.subscriptions set unsubscribed_at = now() where id = $1 and lower(email) = lower($2)', [parseInt(b.id, 10) || 0, p.e]);
       return back(b.t, 'removed');
     }
   } catch (e) { console.error('manage', b.action, e.message); return back(b.t, 'error'); }
@@ -146,4 +164,5 @@ module.exports = async (req, res) => {
 };
 module.exports.setGovs = setGovs;
 module.exports.unsubscribeAll = unsubscribeAll;
+module.exports.eraseSubscriber = eraseSubscriber;
 module.exports.config = {api: {bodyParser: {sizeLimit: '4.5mb'}}}; // the realtor console posts a PDF to email

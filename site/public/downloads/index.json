@@ -1,6 +1,6 @@
 {
  "name": "BayCounty.me open data",
- "updated": "2026-12-16",
+ "updated": "2026-12-19",
  "license": "Public records; free to reuse with credit to BayCounty.me",
  "datasets": [
   {
@@ -14014,7 +14014,7 @@
    "id": "job-openings",
    "title": "Government job openings",
    "description": "Open jobs posted by Bay County, Bay District Schools, the cities and the airport on their own job boards, read daily: title, department, job type, pay where posted, posting and closing dates and the link to apply. Jobs whose closing date has passed are left out. first_seen is the first day the job was on file. same_as is set on a row that repeats another (the same post listed twice; it names the row kept for it) and first_posted on a kept row that was posted more than once; pages and apps show the kept rows only.",
-   "rows": 88,
+   "rows": 72,
    "columns": [
     {
      "name": "place_id",
@@ -14068,7 +14068,34 @@
     },
     {
      "name": "department",
-     "type": "string"
+     "type": "string",
+     "values": [
+      "A Gary Walsingham Academy",
+      "Be Advised That Unsolicited Resumes or Applications Are Not Accepted.",
+      "ESE & Pre-K Services",
+      "Emergency Services",
+      "Government Center",
+      "J R Arnold High School",
+      "Logistics",
+      "M.B. Miller County Pier",
+      "Margaret K Lewis School",
+      "Oscar Patterson Academy",
+      "Panama City, Fl",
+      "Parker Elem School",
+      "Parks, Culture & Recreation",
+      "Police - Non-Sworn",
+      "Public Works",
+      "R L Young Transportation",
+      "Roads & Bridges Facility",
+      "Star Ave - FIRE/EMS- Sta.15",
+      "Student Services",
+      "Substitute Employees",
+      "Surfside Middle School",
+      "Thomas Dr-FIRE/EMS",
+      "Tom P Haney Technical College",
+      "Tommy Smith Elem School",
+      "West Bay Elem School"
+     ]
     },
     {
      "name": "job_type",
@@ -14113,13 +14140,11 @@
       "2026-11-16",
       "2026-11-23",
       "2026-12-02",
-      "2026-12-03",
       "2026-12-04",
       "2026-12-05",
       "2026-12-07",
       "2026-12-08",
       "2026-12-09",
-      "2026-12-10",
       "2026-12-11",
       "2026-12-14",
       "2026-12-15"
@@ -14129,9 +14154,6 @@
      "name": "closes",
      "type": "string",
      "values": [
-      "2026-12-16",
-      "2026-12-17",
-      "2026-12-18",
       "2027-01-04",
       "2027-01-06",
       "2027-04-30"
@@ -14157,9 +14179,7 @@
       "2026-12-03",
       "2026-12-04",
       "2026-12-08",
-      "2026-12-09",
       "2026-12-10",
-      "2026-12-11",
       "2026-12-12",
       "2026-12-14",
       "2026-12-15",
