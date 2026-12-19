@@ -197,7 +197,7 @@ def realtor_page(out_dir):
     </div>
     <h2 class="rc-h2">What's in a report</h2>
     <ul class="rc-what">{what}</ul>
-    <p class="muted small" style="margin-top:16px">Reports come from public records: the county's map server, FEMA, the Florida Department of Revenue and the datasets on this site. Owner names and private details are never included. Your branding and report history are kept private to your account; you can delete them any time.</p>
+    <p class="muted small" style="margin-top:16px">Reports come from public records: the county's map server, FEMA, the Florida Department of Revenue and the datasets on this site. Owner names and private details are never included. Your branding and report history are kept private to your account; you can delete them any time. By signing in or using the console, you agree to our <a href="/terms">Terms of use</a> and <a href="/privacy">Privacy Policy</a>.</p>
   </section>
 
   <section id="rcIn" hidden>
@@ -277,7 +277,7 @@ def realtor_page(out_dir):
       <h2>Reports you've run</h2>
       <p id="histCount"></p>
       <ul class="rc-hist" id="histList"></ul>
-      <div class="rc-danger"><p>Delete your account, branding and history. This can't be undone.</p><button type="button" class="rc-btn sm" id="delAcct">Delete my account</button></div>
+      <div class="rc-danger"><p>Delete your realtor console profile, branding, report history and console logins. This can't be undone. (Your My home account stays active unless deleted from <a href="/account">My home</a>; deleting your My home account erases both.)</p><button type="button" class="rc-btn sm" id="delAcct">Delete my account</button></div>
     </div>
   </section>
 </div>

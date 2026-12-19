@@ -103,7 +103,15 @@ async function startSession(userId, client) {
 }
 async function signInUser(email) {
   // xmax = 0 only on a row this statement inserted, so created is true the first time an address signs in.
-  const [u] = await q(`insert into account.users (email) values ($1) on conflict (email) do update set email = excluded.email returning *, (xmax = 0) as created`, [email]);
+  let u;
+  try {
+    [u] = await q(`insert into account.users (email, terms_accepted_at) values ($1, now())
+      on conflict (email) do update set terms_accepted_at = coalesce(account.users.terms_accepted_at, now())
+      returning *, (xmax = 0) as created`, [email]);
+  } catch (e) {
+    if (e.code !== '42703') throw e;
+    [u] = await q(`insert into account.users (email) values ($1) on conflict (email) do update set email = excluded.email returning *, (xmax = 0) as created`, [email]);
+  }
   if (u.status !== 'active') throw bad('This account is paused. Write to hello@baycounty.me.', 403);
   await q('insert into account.prefs (user_id) values ($1) on conflict (user_id) do nothing', [u.id]);
   return u;
@@ -346,10 +354,24 @@ async function handler(req, res) {
       return res.status(200).json({ok: true, sending: require('./_push').ready()[platform]});
     }
     if (action === 'delete_account') {
-      await q('delete from push.devices where user_id = $1', [u.id]);
-      await q('delete from account.codes where email = $1', [u.email]);
-      await q('delete from account.users where id = $1', [u.id]);
-      setSession(res, '', 0);
+      try {
+        await q('select account.erase_user($1, $2)', [u.id, u.email]);
+      } catch (e) {
+        if (e.code !== '42883') throw e;
+        const ignoreMissing = err => { if (err.code !== '42P01') throw err; };
+        await q('delete from push.devices where user_id = $1', [u.id]);
+        await q('delete from alerts.outbox where lower(email) = lower($1)', [u.email]).catch(ignoreMissing);
+        await q('delete from alerts.subscriptions where lower(email) = lower($1)', [u.email]).catch(ignoreMissing);
+        await q('delete from realtor.logins where lower(email) = lower($1)', [u.email]).catch(ignoreMissing);
+        await q('delete from realtor.agents where lower(email) = lower($1)', [u.email]).catch(ignoreMissing);
+        await q('delete from account.codes where lower(email) = lower($1)', [u.email]);
+        await q('delete from account.users where id = $1', [u.id]);
+      }
+      const rk = process.env.RESEND_FULL_KEY || key();
+      if (rk && u.email) {
+        await resend(`/contacts/${encodeURIComponent(String(u.email).toLowerCase())}`, 'DELETE', null, rk).catch(e => console.error('account delete resend', e.message));
+      }
+      res.setHeader('Set-Cookie', [...sessionCookies('', 0), 'bcm_agent=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0']);
       return res.status(200).json({ok: true, deleted: true});
     }
     throw bad('Unknown action.', 404);

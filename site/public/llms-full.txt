@@ -2237,6 +2237,7 @@ Sources, method and corrections
 - [Florida public records by county](https://baycounty.me/fl): Explore indexed Florida counties and municipalities, property tax ranges, budgets, debt and statewide public data sources.
 - [Privacy](https://baycounty.me/privacy): What BayCounty.me and its iPhone and Android apps collect: no ads, no tracking, and optional accounts for your home and for the realtor console.
 - [Search](https://baycounty.me/search): Search every page, glossary term and public-money record on BayCounty.me.
+- [Terms of use](https://baycounty.me/terms): Terms of use for BayCounty.me and Civic Ledger apps: public-record disclaimers, AI answers, API limits, realtor email rules and Florida law.
 - [United States public records by state and county](https://baycounty.me/us): Federated civic ledger organized by /state/county/city: indexed states, counties, local governments, open datasets and national public sources.
 
 ## Datasets
@@ -2700,7 +2701,7 @@ CSV: https://baycounty.me/downloads/public-notices.csv · JSON: https://baycount
 
 ### Government job openings (job-openings)
 Open jobs posted by Bay County, Bay District Schools, the cities and the airport on their own job boards, read daily: title, department, job type, pay where posted, posting and closing dates and the link to apply. Jobs whose closing date has passed are left out. first_seen is the first day the job was on file. same_as is set on a row that repeats another (the same post listed twice; it names the row kept for it) and first_posted on a kept row that was posted more than once; pages and apps show the kept rows only.
-Rows: 88. Columns: place_id, job_id, board, gov_id, employer, title, department, job_type, pay, posted, closes, ref, url, first_seen, source_url, same_as, first_posted
+Rows: 72. Columns: place_id, job_id, board, gov_id, employer, title, department, job_type, pay, posted, closes, ref, url, first_seen, source_url, same_as, first_posted
 CSV: https://baycounty.me/downloads/job-openings.csv · JSON: https://baycounty.me/downloads/job-openings.json
 
 ### Government job boards (job-boards)

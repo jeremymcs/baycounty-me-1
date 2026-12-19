@@ -4,12 +4,14 @@ on:
     paths: ["ios/**", "site/public/downloads/**", "site/public/data/app/**", "site/public/data/accountability.json", ".github/workflows/ios-kit-tests.yml"]
   pull_request:
     paths: ["ios/**", "site/public/downloads/**", "site/public/data/app/**", "site/public/data/accountability.json", ".github/workflows/ios-kit-tests.yml"]
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: useblacksmith/checkout@v1
-      - uses: swift-actions/setup-swift@v2
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
         with:
           swift-version: "6.1"
       - name: Test BayCountyKit against the published data

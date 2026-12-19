@@ -10,6 +10,9 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+  pull-requests: read
 jobs:
   # Whether the watch app changed (.github/scripts/app_screens.py), so its screenshots are only taken when it did.
   plan:
@@ -18,7 +21,7 @@ jobs:
     outputs:
       watch: ${{ steps.pick.outputs.watch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: .github
       - id: pick
@@ -29,7 +32,7 @@ jobs:
     runs-on: [self-hosted, macOS]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Use the full Xcode, not the Command Line Tools
         run: |
           if [ -d /Applications/Xcode.app ]; then echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
@@ -61,7 +64,7 @@ jobs:
         if: needs.plan.outputs.watch == 'true'
         working-directory: ios
         run: scripts/watch_screenshots.sh watch-shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && needs.plan.outputs.watch == 'true'
         with:
           name: watch-screens

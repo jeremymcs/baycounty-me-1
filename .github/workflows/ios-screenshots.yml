@@ -17,6 +17,9 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+  pull-requests: read
 jobs:
   # Picks the screens on a cheap Linux runner, so the Mac only starts when there is something to screenshot.
   plan:
@@ -29,7 +32,7 @@ jobs:
       any_ios: ${{ steps.pick.outputs.any_ios }}
       staff: ${{ steps.pick.outputs.staff }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: .github
       - id: pick
@@ -47,7 +50,7 @@ jobs:
       # recompiles what changed.
       DERIVED: ${{ github.workspace }}/../derived
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Use the full Xcode, not the Command Line Tools
         run: |
           if [ -d /Applications/Xcode.app ]; then echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
@@ -101,7 +104,7 @@ jobs:
       - name: Shut down the simulator
         if: always()
         run: '[ -z "$DEV" ] || xcrun simctl shutdown "$DEV" || true'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: screenshots
           path: ios/shots
@@ -117,7 +120,7 @@ jobs:
       # recompiles what changed.
       DERIVED: ${{ github.workspace }}/../derived
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Use the full Xcode, not the Command Line Tools
         run: |
           if [ -d /Applications/Xcode.app ]; then echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
@@ -170,7 +173,7 @@ jobs:
           shot signin-code -screen signin-code
           shot locked -screen locked
           xcrun simctl uninstall "$DEV" me.baycounty.staff || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: staff-screenshots
           path: ios/staff-shots

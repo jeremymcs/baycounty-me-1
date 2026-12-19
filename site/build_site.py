@@ -42,6 +42,7 @@ from realtor_page import realtor_page
 from account_page import account_page
 from business_ties_page import business_ties_page
 from overlaps_page import overlaps_page, for_page as overlap_sections
+from terms_page import terms_page
 from updates import updates_page, rss, last_updated, nice as nice_date
 import page_dates
 OUT = os.path.join(ROOT, 'public')
@@ -297,7 +298,7 @@ FOOTER = f'''<footer class="site-foot"><div class="site-foot-in">
     {_foot_cols()}
   </nav>
   <div class="foot-base">
-    <p class="muted foot-links">__UPDATED__{_foot_about()} · <a href="/updates.xml">RSS</a> · <a href="/privacy">Privacy</a> · <a href="/about#contact">Send a correction</a> · <span class="sel">{EMAIL}</span></p>
+    <p class="muted foot-links">__UPDATED__{_foot_about()} · <a href="/updates.xml">RSS</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/about#contact">Send a correction</a> · <span class="sel">{EMAIL}</span></p>
     <a class="powered" href="{OPERATOR['url']}" target="_blank" rel="noopener"><span>Powered by</span><img src="{OPERATOR['logo']}" alt="{OPERATOR['name']}" width="140" height="25"></a>
   </div>
 </div></footer>'''
@@ -896,28 +897,49 @@ def about_page():
 
 def privacy_page():
     return '''<div class="page prose">
+  <span class="eyebrow">Privacy</span>
   <h1>Privacy</h1>
   <p class="lede">BayCounty.me doesn't sell, share or track you. There are no ads and no tracking cookies, on the website or in the iPhone and Android apps, and nothing we count can pick you out. Accounts are optional: residents can sign in to save their home, and agents to use the realtor console.</p>
+  <p class="muted small">Effective and last updated: December 16, 2026 · See also <a href="/terms">Terms of use</a></p>
   <h2>The website</h2>
   <ul>
-    <li><b>Visits.</b> The site counts page views with Vercel Web Analytics, which uses no cookies and doesn't identify you.</li>
-    <li><b>Email alerts.</b> If you sign up, we keep your email address and what you chose to follow, so we can send the emails. Every email has a link to change or stop them. To have your address deleted entirely, email us.</li>
-    <li><b>Contact form.</b> Your message, name and email come to us by email so we can answer. They aren't added to any list.</li>
-    <li><b>API.</b> Requests to the public API are logged with the caller's IP address for 90 days to stop abuse, then deleted.</li>
-    <li><b>Ask.</b> Questions you type on the <a href="/ask">Ask</a> page are sent to an AI service to write the answer, along with the public records it looks up. BayCounty.me doesn't save your questions or the answers; it logs only how many were asked (with a scrambled form of your IP address, to enforce limits) and what they cost. Please don't type personal information.</li>
-    <li><b>Your account (My home).</b> If you sign in at <a href="/account">My home</a> or in the app, we keep your email address, the first name you give (if any), the home address you save and what you asked to hear about, so we can show and send you what's happening near your home. Sign-in uses a code sent to your email; there are no passwords. A sign-in cookie keeps you signed in on the website. Your home address is never shown to anyone else, never published and never in a log; the feed uses it only to find what's nearby. You can change it, stop the emails, or delete your account and everything in it from My home at any time.</li>
-    <li><b>Realtor console.</b> Agents who sign in to the <a href="/realtor">realtor console</a> have an account under their email address. We keep the branding they save (name, brokerage, contact details, logo, photo and colors) and the addresses they've run reports for, so they can run them again. A sign-in cookie keeps them signed in for 30 days. None of it is shared or shown to anyone else, and an agent can delete the account, branding and history from the console at any time. Addresses sent to the address report are not logged.</li>
+    <li><b>Visits.</b> The site counts page views with Vercel Web Analytics and Speed Insights, which use no cookies and don't identify you.</li>
+    <li><b>Email alerts.</b> If you sign up at <a href="/alerts">Email alerts</a>, we keep your email address and what you chose to follow (<code>alerts.subscriptions</code>, <code>alerts.outbox</code>, <code>alerts.deliveries</code> and a Resend contact record), so we can send the emails. Every email has links to change preferences, unsubscribe, or permanently delete your email data on <code>/alerts/manage</code>.</li>
+    <li><b>Contact form.</b> Your message, name and email go to <code>hello@fluxlabs.net</code> via Resend so we can answer. They aren't added to any list.</li>
+    <li><b>API and MCP.</b> Requests to the public API and MCP connector are logged in <code>apiadmin.requests</code> with the caller's IP address for 90 days to stop abuse, then the IP address is cleared. Address and coordinate parameters on address, nearby, utilities, school and evacuation lookups are stripped from request logs.</li>
+    <li><b>Ask.</b> Questions you type on the <a href="/ask">Ask</a> page are sent to Anthropic (Claude) to write the answer, along with the public records it looks up. BayCounty.me doesn't save your questions or the answers; it logs only how many were asked (with a salted hash of your IP address, to enforce limits) and token costs in <code>apiadmin.chat_turns</code>. Please don't type personal information.</li>
+    <li><b>Your account (My home).</b> If you sign in at <a href="/account">My home</a> or in the app, we keep your email address, your terms acceptance timestamp, the first name you give (if any), the home address you save and what you asked to hear about (<code>account.*</code> and <code>push.devices</code>), so we can show and send you what's happening near your home. Sign-in uses a code sent to your email; there are no passwords. An HTTP-only session cookie keeps you signed in on the website. Your home address is never shown to anyone else, never published and never in a log; the feed uses it only to find what's nearby. You can delete your account from My home at any time, which permanently erases your account, home, preferences, sign-in codes, phone push tokens, any linked Realtor console profile and branding, and any email alert subscriptions and Resend contact for your address.</li>
+    <li><b>Realtor console.</b> Agents who sign in to the <a href="/realtor">realtor console</a> share the site account sign-in and have a profile under their email address (<code>realtor.agents</code>, <code>realtor.brands</code>, <code>realtor.reports</code>, <code>realtor.logins</code>). We keep the branding they save (name, brokerage, contact details, logo, photo and colors), terms acceptance timestamp, and the addresses they've run reports for. When an agent emails a PDF report, <code>realtor.report_emails</code> stores only the agent ID, report ID, recipient count, Resend message ID and timestamp for the daily send limit—never recipient addresses or message text. An agent can delete their realtor profile, branding, logins and history from the console at any time, or delete everything from My home. Addresses sent to the address report are not logged.</li>
+    <li><b>Government staff and finance workspaces.</b> City, county, school and constitutional-office personnel and elected officials who sign in to the government workspace (<code>/staff</code>, <code>gov.*</code>) or finance workspace (<code>/finance</code>, <code>finance.*</code>) authenticate with a 6-digit emailed code. We store their work email, assigned workspace role, terms acceptance timestamp, emailed login code hashes, session hashes, uploaded files, data flags and workspace audit logs (<code>gov.activity</code>, <code>finance.activity</code>, <code>gov.audit_log</code>) to secure workspace access and trace public-record submissions.</li>
     <li><b>My Address.</b> Address lookups go straight from your browser to Bay County's and FEMA's public map servers. BayCounty.me doesn't receive or store what you look up.</li>
   </ul>
   <h2>The iPhone and Android apps</h2>
   <ul>
     <li><b>No ads or tracking.</b> The app has no advertising and no tracking. Signing in is optional; without an account it sends nothing about you to BayCounty.me.</li>
     <li><b>Anonymous usage counts.</b> Once a day, when you open the app, it sends how many times it was opened and which screens were viewed since the day before, with the app version and whether it's an iPhone or Android. Nothing that identifies you or your phone is sent: no name, account, address, device id or location, and the IP address isn't stored. We see only totals, such as how many phones used the app today and which screens are used most. You can turn this off in the app under About, Share anonymous usage counts. BayCounty.me pages you open from the app are marked as coming from the app in the website's visit counts.</li>
-    <li><b>If you sign in.</b> Signing in to My home in the app uses the same account as the website: your email address, your saved home address and your choices are kept as described above, so the app, the website and your emails agree. Signing out removes the account from the phone; deleting the account deletes it everywhere.</li>
+    <li><b>If you sign in.</b> Signing in to My home in the app uses the same account as the website: your email address, your saved home address and your choices are kept as described above, so the app, the website and your emails agree. Signing out removes the account from the phone; deleting the account in My home Settings deletes it everywhere, along with any linked realtor profile and email alerts.</li>
     <li><b>Your address and location.</b> If you save a home address without signing in, it stays on your phone. If you tap "Use my location," the app asks permission first and uses your location once to find your address on Bay County's public map server. It isn't stored or sent anywhere else.</li>
     <li><b>Downloaded data.</b> The app saves copies of the public records it shows so it works offline. Deleting the app deletes them.</li>
     <li><b>Maps.</b> The Android app draws its maps with OpenStreetMap tiles, so OpenStreetMap's servers see your IP address when they send them, as any website would. The iPhone app uses Apple Maps.</li>
     <li><b>Crash reports.</b> If you've allowed it in your phone's settings, Apple or Google may share anonymous crash reports with the developer.</li>
+  </ul>
+  <h2>Third-party services (subprocessors)</h2>
+  <ul>
+    <li><b>Vercel.</b> Hosts the static site, serverless functions, and cookie-free Web Analytics and Speed Insights.</li>
+    <li><b>Supabase.</b> Hosts the PostgreSQL database and private file storage buckets for municipal finance and agenda uploads.</li>
+    <li><b>Anthropic.</b> Processes questions and public-record context for the <a href="/ask">Ask</a> assistant.</li>
+    <li><b>Resend.</b> Sends sign-in codes, weekly digests, alert emails, contact form messages and realtor report PDFs, and receives inbound municipal record emails.</li>
+    <li><b>Apple (APNs) and Google (FCM).</b> Deliver push notifications to iPhone and Android devices when enabled in My home.</li>
+    <li><b>Google Fonts and Cloudflare cdnjs.</b> Serve web fonts and browser libraries (Leaflet maps and the pdfmake PDF generator); standard browser requests expose your IP address to those CDNs.</li>
+    <li><b>Bay County GIS, FEMA, OpenStreetMap and Apple Maps.</b> Answer live parcel, flood, address and map tile requests from your browser or app.</li>
+  </ul>
+  <h2>How long we keep data (retention)</h2>
+  <ul>
+    <li><b>Sign-in codes and nonces.</b> Citizen and portal codes expire in 10–20 minutes; portal login codes older than 1 day are purged automatically, and citizen codes are purged when you delete your account.</li>
+    <li><b>Sessions.</b> Web sessions last 14–60 days (14 days for staff/finance, 30 days legacy realtor, 60 days My home) and mobile app sessions last 365 days; signing out or deleting your account ends and deletes them immediately.</li>
+    <li><b>API and Ask logs.</b> Caller IP addresses in <code>apiadmin.requests</code> are cleared after 90 days; rate-limit counters expire after 3 days; anonymous Ask usage rows (<code>apiadmin.chat_turns</code>, without question text) are purged after 400 days.</li>
+    <li><b>My home, Realtor console and Email alerts.</b> Kept while active and permanently deleted on demand via <a href="/account">My home</a>, the <a href="/realtor">Realtor console</a>, or the permanent deletion option in your email preferences link.</li>
+    <li><b>Staff and finance portals.</b> Account memberships, uploaded files and activity logs (<code>gov.activity</code>, <code>finance.activity</code>, <code>gov.audit_log</code>) are retained for municipal auditability and public-record traceability.</li>
   </ul>
   <h2>Questions</h2>
   <p>Email <a href="mailto:hello@fluxlabs.net">hello@fluxlabs.net</a> or use the <a href="/about#contact">contact form</a>. BayCounty.me is run by <a href="https://fluxlabs.net/" target="_blank" rel="noopener">Flux Labs</a> in Panama City, Florida.</p>
@@ -1024,6 +1046,7 @@ PAGES = [
     ('/about', 'About', 'What BayCounty.me is, where its information comes from, and how to send a correction.', about_page),
     ('/data-sources', 'Where our data comes from', 'Every source behind BayCounty.me: each government\'s agenda systems, websites and documents, and every state and federal database, with links, how often we check them and how we process the records.', data_sources_page),
     ('/privacy', 'Privacy', 'What BayCounty.me and its iPhone and Android apps collect: no ads, no tracking, and optional accounts for your home and for the realtor console.', privacy_page),
+    ('/terms', 'Terms of use', 'Terms of use for BayCounty.me and Civic Ledger apps: public-record disclaimers, AI answers, API limits, realtor email rules and Florida law.', terms_page),
 ]
 
 

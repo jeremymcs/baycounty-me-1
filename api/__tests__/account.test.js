@@ -193,3 +193,142 @@ test('an outage for another city does not claim to affect the saved home (Callaw
   const own = E.homeAlertEmail({...n, gov_id: 'lh', topic: 'outages'}, {home: {address: '309 Landings Dr', affected: true}, manage: 'm'});
   assert.match(own.html, /affects your saved home at <b>309 Landings Dr<\/b>/);
 });
+
+function mockRes() {
+  return {
+    code: 200,
+    headers: {},
+    setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
+    status(c) { this.code = c; return this; },
+    json(b) { this.body = b; return this; },
+    send(b) { this.body = b; return this; },
+    end() { return this; },
+  };
+}
+
+test('signInUser stamps terms_accepted_at and falls back cleanly before migration 0114', async () => {
+  const dbPath = require.resolve('../_db'), accPath = require.resolve('../_account');
+  const realDb = require.cache[dbPath], realAcc = require.cache[accPath];
+  const calls = [];
+  let missingCol = false;
+  require.cache[dbPath] = {id: dbPath, filename: dbPath, loaded: true, exports: {
+    hasDb: () => true,
+    q: async (sql, params) => {
+      calls.push([sql, params]);
+      if (/terms_accepted_at/.test(sql) && missingCol) throw Object.assign(new Error('column does not exist'), {code: '42703'});
+      if (/insert into account\.users/.test(sql)) return [{id: 'u1', email: params[0], status: 'active', created: true}];
+      return [];
+    },
+  }};
+  delete require.cache[accPath];
+  try {
+    const A2 = require('../_account');
+    const u1 = await A2.signInUser('alice@example.com');
+    assert.equal(u1.id, 'u1');
+    assert.match(calls[0][0], /terms_accepted_at/);
+    assert.match(calls[0][0], /coalesce\(account\.users\.terms_accepted_at, now\(\)\)/);
+
+    calls.length = 0;
+    missingCol = true;
+    const u2 = await A2.signInUser('bob@example.com');
+    assert.equal(u2.id, 'u1');
+    assert.equal(calls.filter(([s]) => /insert into account\.users/.test(s)).length, 2);
+  } finally {
+    if (realDb) require.cache[dbPath] = realDb; else delete require.cache[dbPath];
+    if (realAcc) require.cache[accPath] = realAcc; else delete require.cache[accPath];
+  }
+});
+
+test('delete_account runs atomic account.erase_user, deletes Resend contact, and falls back on 42883', async () => {
+  const dbPath = require.resolve('../_db'), accPath = require.resolve('../_account');
+  const realDb = require.cache[dbPath], realAcc = require.cache[accPath];
+  const realFetch = global.fetch, realFull = process.env.RESEND_FULL_KEY, realApi = process.env.RESEND_API_KEY;
+  const queries = [], fetches = [];
+  let missingFn = false;
+  require.cache[dbPath] = {id: dbPath, filename: dbPath, loaded: true, exports: {
+    hasDb: () => true,
+    q: async (sql, params) => {
+      queries.push([sql, params]);
+      if (/update account\.sessions/.test(sql)) return [{id: 'u1', email: 'resident@example.com', status: 'active', client: 'web', token_hash: 'th1'}];
+      if (/select account\.erase_user/.test(sql) && missingFn) throw Object.assign(new Error('fn missing'), {code: '42883'});
+      return [];
+    },
+  }};
+  delete require.cache[accPath];
+  global.fetch = async (url, opts) => { fetches.push([url, opts && opts.method]); return {ok: true, status: 200, json: async () => ({deleted: true})}; };
+  process.env.RESEND_FULL_KEY = 're_full_test';
+  try {
+    const A2 = require('../_account');
+    const req = {
+      method: 'POST',
+      query: {action: 'delete_account'},
+      headers: {origin: 'https://baycounty.me', 'x-bcm-account': '1', cookie: 'bcm_user=' + 'a'.repeat(32)},
+      body: {},
+    };
+    const res1 = mockRes();
+    await A2(req, res1);
+    assert.equal(res1.code, 200);
+    assert.deepEqual(res1.body, {ok: true, deleted: true});
+    assert.ok(queries.some(([s, p]) => /select account\.erase_user\(\$1, \$2\)/.test(s) && p[0] === 'u1' && p[1] === 'resident@example.com'));
+    assert.ok(fetches.some(([u, m]) => u === 'https://api.resend.com/contacts/resident%40example.com' && m === 'DELETE'));
+    assert.ok(res1.headers['set-cookie'].some(c => /^bcm_agent=;/.test(c)));
+
+    queries.length = 0; fetches.length = 0; missingFn = true;
+    const res2 = mockRes();
+    await A2(req, res2);
+    assert.equal(res2.code, 200);
+    for (const pat of [/delete from push\.devices/, /delete from alerts\.outbox/, /delete from alerts\.subscriptions/, /delete from realtor\.logins/, /delete from realtor\.agents/, /delete from account\.codes/, /delete from account\.users/]) {
+      assert.ok(queries.some(([s]) => pat.test(s)), `fallback should run ${pat}`);
+    }
+  } finally {
+    if (realDb) require.cache[dbPath] = realDb; else delete require.cache[dbPath];
+    if (realAcc) require.cache[accPath] = realAcc; else delete require.cache[accPath];
+    global.fetch = realFetch;
+    if (realFull === undefined) delete process.env.RESEND_FULL_KEY; else process.env.RESEND_FULL_KEY = realFull;
+    if (realApi === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = realApi;
+  }
+});
+
+test('/alerts/manage exposes permanent subscriber erasure, calls alerts.erase_subscriber + Resend DELETE, and bounds rules query', async () => {
+  const dbPath = require.resolve('../_db'), managePath = require.resolve('../manage');
+  const realDb = require.cache[dbPath], realManage = require.cache[managePath];
+  const realFetch = global.fetch, realFull = process.env.RESEND_FULL_KEY;
+  const queries = [], fetches = [];
+  require.cache[dbPath] = {id: dbPath, filename: dbPath, loaded: true, exports: {
+    hasDb: () => true,
+    q: async (sql, params) => { queries.push([sql, params]); return []; },
+  }};
+  delete require.cache[managePath];
+  global.fetch = async (url, opts) => {
+    fetches.push([url, opts && opts.method]);
+    if (url.endsWith('/segments')) return {ok: true, status: 200, json: async () => ({data: []})};
+    return {ok: true, status: 200, json: async () => ({unsubscribed: false})};
+  };
+  process.env.RESEND_FULL_KEY = 're_full_test';
+  try {
+    const {prefsToken} = require('../_alerts');
+    const manage = require('../manage');
+    const tok = prefsToken('sub@example.com');
+
+    const resGet = mockRes();
+    await manage({method: 'GET', query: {t: tok}, headers: {}}, resGet);
+    assert.equal(resGet.code, 200);
+    assert.match(resGet.body, /name="action" value="erase"/);
+    assert.match(resGet.body, /Permanently delete my email data/);
+    assert.ok(queries.some(([s]) => /from alerts\.subscriptions .*limit 200/i.test(s)));
+
+    queries.length = 0; fetches.length = 0;
+    const resPost = mockRes();
+    await manage({method: 'POST', query: {}, headers: {origin: 'https://baycounty.me'}, body: `t=${encodeURIComponent(tok)}&action=erase`}, resPost);
+    assert.equal(resPost.code, 303);
+    assert.match(resPost.headers.location, /m=erased$/);
+    assert.ok(queries.some(([s, p]) => /select alerts\.erase_subscriber\(\$1\)/.test(s) && p[0] === 'sub@example.com'));
+    assert.ok(fetches.some(([u, m]) => u === 'https://api.resend.com/contacts/sub%40example.com' && m === 'DELETE'));
+  } finally {
+    if (realDb) require.cache[dbPath] = realDb; else delete require.cache[dbPath];
+    if (realManage) require.cache[managePath] = realManage; else delete require.cache[managePath];
+    global.fetch = realFetch;
+    if (realFull === undefined) delete process.env.RESEND_FULL_KEY; else process.env.RESEND_FULL_KEY = realFull;
+  }
+});
+

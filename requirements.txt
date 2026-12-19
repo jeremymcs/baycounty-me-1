@@ -1,0 +1,9 @@
+# Pinned Python dependencies for BayCounty.me data scripts, DB sync, site helpers, and security audits.
+psycopg[binary]==3.3.10
+shapely==2.2.0
+openpyxl==3.1.5
+pdfplumber==0.11.11
+pypdf==7.4.0
+xlrd==2.0.2
+Pillow==13.0.0
+pip-audit==2.10.1

@@ -171,7 +171,7 @@ def account_page(out_dir):
       </form>
     </div>
     <ul class="mh-what">{what}</ul>
-    <p class="mh-fine">Your home address is only shown to you and never published. You can delete your account and everything in it at any time. See <a href="/privacy">Privacy</a>.</p>
+    <p class="mh-fine">By signing in, you agree to our <a href="/terms">Terms of use</a> and <a href="/privacy">Privacy Policy</a>. Your home address is only shown to you and never published, and you can delete your account and everything in it at any time.</p>
   </section>
 
   <section id="mhIn" hidden>
@@ -243,7 +243,7 @@ def account_page(out_dir):
         <div class="mh-card" style="grid-column:1/-1">
           <div class="mh-row" style="justify-content:space-between;align-items:center"><p class="mh-msg" id="setMsg" role="status" aria-live="polite"></p>
             <div class="mh-row"><button class="mh-btn" id="saveSet" type="button">Save settings</button><button class="mh-btn ghost" id="signOut" type="button">Sign out</button></div></div>
-          <div class="mh-danger"><p>Signed in as <b id="who"></b>. Deleting your account removes your home, choices and sign-ins. It can’t be undone.</p><button type="button" class="mh-btn danger sm" id="delAcct">Delete my account</button></div>
+          <div class="mh-danger"><p>Signed in as <b id="who"></b>. Deleting your account permanently erases your home, choices, sign-ins, phone alerts, any linked Realtor console profile and branding, and any email alert subscriptions for this address. It can’t be undone.</p><button type="button" class="mh-btn danger sm" id="delAcct">Delete my account</button></div>
         </div>
       </div>
     </div>

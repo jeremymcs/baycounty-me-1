@@ -6,7 +6,7 @@ X-WR-CALNAME:Bay County public meetings
 X-WR-TIMEZONE:America/Chicago
 BEGIN:VEVENT
 UID:sp20261221t1730000600commissionworkshop@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20261221T233000Z
 DTEND:20261222T013000Z
 SUMMARY:Springfield City Commission: Commission Workshop
@@ -15,7 +15,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:lh20261222t1730000600citycommissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20261222T233000Z
 DTEND:20261223T013000Z
 SUMMARY:Lynn Haven City Commission: City Commission Meeting
@@ -24,7 +24,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:mb20261222t0900000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20261222T150000Z
 DTEND:20261222T170000Z
 SUMMARY:Mexico Beach City Council: Regular Meeting (expected) (expected)
@@ -33,7 +33,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:sp20270104t1730000600commissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270104T233000Z
 DTEND:20270105T013000Z
 SUMMARY:Springfield City Commission: Commission Meeting
@@ -42,7 +42,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:county20270105t0900000600baycountyboardofcountycommissioners@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270105T150000Z
 DTEND:20270105T170000Z
 SUMMARY:Bay County Board of County Commissioners: Bay County Board of County Commissioners Meeting
@@ -51,7 +51,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:lhplanning20270105t1730000600planningcommission@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270105T233000Z
 DTEND:20270106T013000Z
 SUMMARY:Lynn Haven Planning Commission: Planning Commission
@@ -60,7 +60,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:parker20270105t1730000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270105T233000Z
 DTEND:20270106T013000Z
 SUMMARY:Parker City Council: Regular Meeting (expected) (expected)
@@ -69,7 +69,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:pccra20270105t1630000600virtualcraworkshop@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270105T223000Z
 DTEND:20270106T003000Z
 SUMMARY:Panama City Community Redevelopment Agency (CRA) Board: Virtual CRA Workshop
@@ -78,7 +78,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:lh20270112t1730000600citycommissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270112T233000Z
 DTEND:20270113T013000Z
 SUMMARY:Lynn Haven City Commission: City Commission Meeting
@@ -87,7 +87,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:lh20270112t1730000600citycommissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270112T233000Z
 DTEND:20270113T013000Z
 SUMMARY:Lynn Haven City Commission: City Commission Meeting
@@ -96,7 +96,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:mb20270112t0900000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270112T150000Z
 DTEND:20270112T170000Z
 SUMMARY:Mexico Beach City Council: Regular Meeting (expected) (expected)
@@ -105,7 +105,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:pcb20270114t1700000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270114T230000Z
 DTEND:20270115T010000Z
 SUMMARY:Panama City Beach City Council: Regular Meeting (expected) (expected)
@@ -114,7 +114,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:countyplanning20270119t1330000600planningcommissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270119T193000Z
 DTEND:20270119T213000Z
 SUMMARY:Bay County Planning Commission: Planning Commission Meeting
@@ -123,7 +123,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:parker20270119t1730000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270119T233000Z
 DTEND:20270120T013000Z
 SUMMARY:Parker City Council: Regular Meeting (expected) (expected)
@@ -132,7 +132,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:pc20270119t1630000600citycommissionvirtualworkshop@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270119T223000Z
 DTEND:20270120T003000Z
 SUMMARY:Panama City City Commission: City Commission Virtual Workshop
@@ -141,7 +141,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:sp20270119t1730000600commissionworkshop@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270119T233000Z
 DTEND:20270120T013000Z
 SUMMARY:Springfield City Commission: Commission Workshop
@@ -150,7 +150,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:county20270120t0900000600baycountyboardofcountycommissioners@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270120T150000Z
 DTEND:20270120T170000Z
 SUMMARY:Bay County Board of County Commissioners: Bay County Board of County Commissioners Meeting
@@ -159,7 +159,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:lh20270126t1730000600citycommissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270126T233000Z
 DTEND:20270127T013000Z
 SUMMARY:Lynn Haven City Commission: City Commission Meeting
@@ -168,7 +168,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:mb20270126t0900000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270126T150000Z
 DTEND:20270126T170000Z
 SUMMARY:Mexico Beach City Council: Regular Meeting (expected) (expected)
@@ -177,7 +177,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:pcb20270128t0900000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270128T150000Z
 DTEND:20270128T170000Z
 SUMMARY:Panama City Beach City Council: Regular Meeting (expected) (expected)
@@ -186,7 +186,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:sp20270201t1730000600commissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270201T233000Z
 DTEND:20270202T013000Z
 SUMMARY:Springfield City Commission: Commission Meeting
@@ -195,7 +195,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:county20270202t0900000600baycountyboardofcountycommissioners@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270202T150000Z
 DTEND:20270202T170000Z
 SUMMARY:Bay County Board of County Commissioners: Bay County Board of County Commissioners Meeting
@@ -204,7 +204,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:lhplanning20270202t1730000600planningcommission@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270202T233000Z
 DTEND:20270203T013000Z
 SUMMARY:Lynn Haven Planning Commission: Planning Commission
@@ -213,7 +213,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:parker20270202t1730000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270202T233000Z
 DTEND:20270203T013000Z
 SUMMARY:Parker City Council: Regular Meeting (expected) (expected)
@@ -222,7 +222,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:pccra20270202t1630000600craboardmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270202T223000Z
 DTEND:20270203T003000Z
 SUMMARY:Panama City Community Redevelopment Agency (CRA) Board: CRA Board Meeting
@@ -231,7 +231,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:lh20270209t1730000600citycommissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270209T233000Z
 DTEND:20270210T013000Z
 SUMMARY:Lynn Haven City Commission: City Commission Meeting
@@ -240,7 +240,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:lh20270209t1730000600citycommissionmeeting@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270209T233000Z
 DTEND:20270210T013000Z
 SUMMARY:Lynn Haven City Commission: City Commission Meeting
@@ -249,7 +249,7 @@ DESCRIPTION:From BayCounty.me/meetings
 END:VEVENT
 BEGIN:VEVENT
 UID:mb20270209t0900000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270209T150000Z
 DTEND:20270209T170000Z
 SUMMARY:Mexico Beach City Council: Regular Meeting (expected) (expected)
@@ -258,7 +258,7 @@ DESCRIPTION:Expected from the regular schedule\; confirm before going.\nFrom Bay
 END:VEVENT
 BEGIN:VEVENT
 UID:pcb20270211t1700000600regularmeetingexpected@baycounty.me
-DTSTAMP:20261216T173930Z
+DTSTAMP:20261219T183158Z
 DTSTART:20270211T230000Z
 DTEND:20270212T010000Z
 SUMMARY:Panama City Beach City Council: Regular Meeting (expected) (expected)

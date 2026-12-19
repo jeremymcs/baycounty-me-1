@@ -687,6 +687,8 @@ fun MoreScreen(model: StaffModel, onRecords: () -> Unit = {}) {
         }
         Card {
             RowLink({ uri.openUri("https://baycounty.me/staff") }, { Text("Open the full workspace on the web", style = T.body, color = Brand.navy) })
+            RowLink({ uri.openUri("https://baycounty.me/terms") }, { Text("Terms of use", style = T.body, color = Brand.navy) })
+            RowLink({ uri.openUri("https://baycounty.me/privacy") }, { Text("Privacy", style = T.body, color = Brand.navy) })
             RowLink({ uri.openUri("mailto:hello@baycounty.me") }, { Text("Get help", style = T.body, color = Brand.navy) })
         }
         QuietButton("Sign out", color = Brand.salmon) { scope.launch { model.signOut() } }
