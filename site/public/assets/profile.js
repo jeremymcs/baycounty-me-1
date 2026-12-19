@@ -5,6 +5,8 @@
 (() => {
   const root = document.getElementById('pf'); if (!root) return;
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const safeHref = u => { const s = String(u ?? '').trim(); if (!s || /[\x00-\x1f\x7f]/.test(s)) return ''; return /^https?:\/\//i.test(s) || /^\/(?![\/\\])/.test(s) ? s : ''; };
+  const safeImgSrc = u => { const s = String(u ?? '').trim(); if (!s || /[\x00-\x1f\x7f]/.test(s)) return ''; return /^https?:\/\//i.test(s) || /^\/(?![\/\\])/.test(s) || /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) ? s : ''; };
   const money = n => n == null ? '' : (n < 0 ? '−' : '') + (Math.abs(n) >= 1e6 ? '$' + (Math.abs(n) / 1e6).toFixed(2) + 'M' : '$' + Math.round(Math.abs(n)).toLocaleString('en-US'));
   const KIND = {gov: 'Government', vendor: 'Company', person: 'Official or candidate', nonprofit: 'Nonprofit', member: 'Board member', owner: 'Business owner', business: 'Business', committee: 'Committee or PAC'};
   const COLOR = {gov: 'var(--navy)', vendor: 'var(--blue)', business: 'var(--blue)', person: 'var(--salmon)', nonprofit: 'var(--teal)', member: 'var(--amber)', owner: 'var(--amber)', committee: 'var(--muted)'};
@@ -27,8 +29,9 @@
   const rel = u => String(u || '').replace(/^https:\/\/baycounty\.me(?=\/)/, '');
   // a person's photo in a circle on the network map, ringed in the color of their kind
   let faces = 0;
-  const face = (x, y, r, url, ring, cls) => { const k = 'pfc' + (++faces);
-    return `<clipPath id="${k}"><circle cx="${x}" cy="${y}" r="${r}"/></clipPath><circle cx="${x}" cy="${y}" r="${r}" fill="var(--sunken)"/><image href="${esc(rel(url))}" x="${(x - r).toFixed(1)}" y="${(y - r).toFixed(1)}" width="${(2 * r).toFixed(1)}" height="${(2 * r).toFixed(1)}" clip-path="url(#${k})" preserveAspectRatio="xMidYMid slice"/><circle class="pf-face${cls ? ' ' + cls : ''}" cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${ring}"/>`; };
+  const face = (x, y, r, url, ring, cls) => { const src = safeImgSrc(rel(url)); if (!src) return `<circle cx="${x}" cy="${y}" r="${r}" fill="${ring}"/>`;
+    const k = 'pfc' + (++faces);
+    return `<clipPath id="${k}"><circle cx="${x}" cy="${y}" r="${r}"/></clipPath><circle cx="${x}" cy="${y}" r="${r}" fill="var(--sunken)"/><image href="${esc(src)}" x="${(x - r).toFixed(1)}" y="${(y - r).toFixed(1)}" width="${(2 * r).toFixed(1)}" height="${(2 * r).toFixed(1)}" clip-path="url(#${k})" preserveAspectRatio="xMidYMid slice"/><circle class="pf-face${cls ? ' ' + cls : ''}" cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${ring}"/>`; };
   function initials(name) {
     const w = String(name || '').replace(/\([^)]*\)?|"[^"]*"?/g, ' ').split(/\s+/).filter(x => /^\p{L}/u.test(x));
     return w.length ? (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase() : '?';
@@ -37,15 +40,18 @@
     const h = document.getElementById('pfHead'); if (!h) return;
     document.title = e.name + ' · BayCounty.me';
     const tone = toneOf(e.name), ic = ICON[e.kind];
-    const ph = !ic && e.photo && e.photo.url;
-    const badge = ph ? `<span class="ui-badge ui-badge-av ui-badge-ph t-${tone}"><img src="${esc(rel(ph))}" alt="Photo of ${esc(e.name)}" width="160" height="160" decoding="async"></span>`
+    const ph = !ic && e.photo && safeImgSrc(rel(e.photo.url));
+    const badge = ph ? `<span class="ui-badge ui-badge-av ui-badge-ph t-${tone}"><img src="${esc(ph)}" alt="Photo of ${esc(e.name)}" width="160" height="160" decoding="async"></span>`
       : ic ? `<span class="ui-badge t-${tone}">${ico(ic)}</span>` : `<span class="ui-badge ui-badge-av t-${tone}" aria-hidden="true">${esc(initials(e.name))}</span>`;
-    const credit = ph && e.photo.credit ? `<p class="ui-photo-cr">Photo: ${e.photo.source_url ? `<a href="${esc(e.photo.source_url)}" target="_blank" rel="noopener">${esc(e.photo.credit)}</a>` : esc(e.photo.credit)}</p>` : '';
+    const creditUrl = ph && safeHref(e.photo.source_url);
+    const credit = ph && e.photo.credit ? `<p class="ui-photo-cr">Photo: ${creditUrl ? `<a href="${esc(creditUrl)}" target="_blank" rel="noopener">${esc(e.photo.credit)}</a>` : esc(e.photo.credit)}</p>` : '';
     const kp = (i, t, l, v, s) => v ? `<div class="kpi ui-k"><span class="kh">${ico(i, t)}<span class="eyebrow">${l}</span></span><span class="v">${v}</span><span class="s">${s}</span></div>` : '';
-    const tags = e.source_url ? `<div class="ui-tags"><a class="ui-tag" href="${esc(e.source_url)}" target="_blank" rel="noopener">${ico('link')}Public record</a></div>` : '';
+    const srcUrl = safeHref(e.source_url);
+    const tags = srcUrl ? `<div class="ui-tags"><a class="ui-tag" href="${esc(srcUrl)}" target="_blank" rel="noopener">${ico('link')}Public record</a></div>` : '';
+    const sameUrl = e.same_as && safeHref(e.same_as.page_url);
     h.closest('.page')?.classList.add('ui-pfp');
     h.innerHTML = `<header class="tx-top ui-hero ui-pf"><div class="ui-id">${badge}<div class="ui-hd"><div class="tx-brand"><span class="eyebrow ui-kick k-blue"><a href="/connections">Connections</a> · ${esc(e.kind_label || KIND[e.kind])}</span><h1>${esc(e.name)}</h1>
-      ${e.subtitle ? `<p class="lede">${esc(e.subtitle)}</p>` : ''}${credit}${e.aliases && e.aliases.length ? `<p class="small muted">Also written as: ${esc(e.aliases.join(' · '))}</p>` : ''}${e.same_as && e.same_as.page_url ? `<p class="small">Checked by hand: this board member is <a href="${esc(e.same_as.page_url)}">${esc(e.same_as.name)}</a> <span class="pf-badge">Official</span></p>` : ''}</div>${tags}</div></div></header>
+      ${e.subtitle ? `<p class="lede">${esc(e.subtitle)}</p>` : ''}${credit}${e.aliases && e.aliases.length ? `<p class="small muted">Also written as: ${esc(e.aliases.join(' · '))}</p>` : ''}${sameUrl ? `<p class="small">Checked by hand: this board member is <a href="${esc(sameUrl)}">${esc(e.same_as.name)}</a> <span class="pf-badge">Official</span></p>` : ''}</div>${tags}</div></div></header>
       <div class="kpis">${kp('network', 'blue', 'Connections', (e.connections || 0).toLocaleString('en-US'), 'in public records')}${kp('dollar', 'teal', 'Received', money(e.amount_received), 'payments, gifts and grants in the records')}${kp('wallet', 'amber', 'Gave or paid', money(e.amount_given), 'payments, gifts and grants in the records')}</div>`;
   }
 
@@ -84,7 +90,8 @@
       const dot = o.photo ? face(+p.x.toFixed(1), +p.y.toFixed(1), +p.r.toFixed(1), o.photo, COLOR[o.kind] || 'var(--muted)')
         : `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${p.r.toFixed(1)}" fill="${COLOR[o.kind] || 'var(--muted)'}"/>`;
       const inner = `${dot}<text x="${(p.x + dx).toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="${p.right ? 'start' : 'end'}" data-w="${Math.floor(p.right ? W - p.x - dx - 4 : p.x + dx - 4)}">${esc(lab(o.name, narrow ? 15 : 30))}</text><title>${esc(tip)}</title>`;
-      svg += o.page_url ? `<a href="${esc(o.page_url)}">${inner}</a>` : `<g>${inner}</g>`;
+      const oUrl = safeHref(o.page_url);
+      svg += oUrl ? `<a href="${esc(oUrl)}">${inner}</a>` : `<g>${inner}</g>`;
     });
     const me = d.entity;
     const mePh = me.photo && (me.photo.url || me.photo);
@@ -130,30 +137,33 @@
   // A hand-checked official gets an "Official" badge. When the build also listed the same person (as a board member
   // or business officer on the same record), the API has already merged the two into this one row.
   const what = c => c.merged_from && c.relation === 'board' ? 'Board member' : (c.other.kind_label || KIND[c.other.kind] || '');
-  const rowHtml = c => `<tr><th scope="row">${c.other.photo ? `<img class="pf-row-ph" src="${esc(rel(c.other.photo))}" alt="" width="32" height="32" loading="lazy" decoding="async">` : ''}${c.other.page_url ? `<a href="${esc(c.other.page_url)}">${esc(c.other.name)}</a>` : esc(c.other.name)}${c.other.kind === 'person' && c.checked_by_hand ? ' <span class="pf-badge">Official</span>' : ''}<small>${esc(what(c))}${c.checked_by_hand ? ' · checked by hand' : ''}</small></th>
+  const rowHtml = c => {
+    const ph = safeImgSrc(rel(c.other.photo)), pg = safeHref(c.other.page_url), src = safeHref(c.source_url);
+    return `<tr><th scope="row">${ph ? `<img class="pf-row-ph" src="${esc(ph)}" alt="" width="32" height="32" loading="lazy" decoding="async">` : ''}${pg ? `<a href="${esc(pg)}">${esc(c.other.name)}</a>` : esc(c.other.name)}${c.other.kind === 'person' && c.checked_by_hand ? ' <span class="pf-badge">Official</span>' : ''}<small>${esc(what(c))}${c.checked_by_hand ? ' · checked by hand' : ''}</small></th>
         <td class="wrap small">${esc(c.detail || '')}</td><td class="num">${c.amount ? money(c.amount) : ''}${c.records > 1 ? `<small>${c.records} records</small>` : ''}</td>
-        <td class="small">${esc([c.first_date, c.last_date].filter((x, i, a) => x && a.indexOf(x) === i).join(' to '))}</td><td>${c.source_url ? `<a class="src" href="${esc(c.source_url)}" target="_blank" rel="noopener">Source</a>` : ''}</td></tr>`;
+        <td class="small">${esc([c.first_date, c.last_date].filter((x, i, a) => x && a.indexOf(x) === i).join(' to '))}</td><td>${src ? `<a class="src" href="${esc(src)}" target="_blank" rel="noopener">Source</a>` : ''}</td></tr>`;
+  };
   // a business's state filing (new-businesses) and the restaurants it holds a license for (restaurants)
   const LEVEL = {ok: 'ok', warning: 'warn', fine: 'bad', closed: 'bad'};
   function facts(e) {
     let h = '';
     const f = e.filing;
-    if (f) h += `<section class="pf-grp"><div class="sec-hd"><h3>State filing</h3><span class="muted">Florida Division of Corporations</span></div>
+    if (f) { const fu = safeHref(f.source_url); h += `<section class="pf-grp"><div class="sec-hd"><h3>State filing</h3><span class="muted">Florida Division of Corporations</span></div>
       <p>${esc(f.filing_type)} filed ${esc(f.filed_date)}${f.city ? ', ' + esc(f.city) : ''}. ${f.status === 'Active' ? 'Active' : 'Inactive'}${f.latest_annual_report ? `; latest annual report ${esc(f.latest_annual_report)}` : ''}.
-      <a href="${esc(f.source_url)}" target="_blank" rel="noopener">State record</a> (officers and registered agent). <a href="/new-businesses">New businesses →</a></p></section>`;
+      ${fu ? `<a href="${esc(fu)}" target="_blank" rel="noopener">State record</a> (officers and registered agent). ` : ''}<a href="/new-businesses">New businesses →</a></p></section>`; }
     const of = e.officers || [];
     if (of.length) {  // one line per person, every title they hold on the filing
       const by = new Map();
       of.forEach(o => { const k = (o.entity_id || o.name).toLowerCase(); const x = by.get(k) || by.set(k, {...o, titles: []}).get(k); if (!x.titles.includes(o.title)) x.titles.push(o.title); });
       const ppl = [...by.values()].sort((a, b) => (a.titles.includes('Registered agent') && a.titles.length === 1) - (b.titles.includes('Registered agent') && b.titles.length === 1) || a.name.localeCompare(b.name));
       h += `<section class="pf-grp"><div class="sec-hd"><h3>Officers</h3><span class="muted">${ppl.length} · as filed with the state (Sunbiz)</span></div>
-      <div class="tablewrap"><table class="tx-table vd-table" data-tt="off"><tbody>${ppl.map(o => `<tr><th scope="row">${o.page_url ? `<a href="${esc(o.page_url)}">${esc(o.name)}</a>` : esc(o.name)}${o.official ? ' <span class="pf-badge">Official</span>' : ''}<small>${esc(o.kind === 'organization' ? 'Company' : 'Person')}</small></th>
-        <td class="wrap small">${esc(o.titles.join(' · '))}</td><td><a class="src" href="${esc(o.source_url)}" target="_blank" rel="noopener">Source</a></td></tr>`).join('')}</tbody></table></div></section>`;
+      <div class="tablewrap"><table class="tx-table vd-table" data-tt="off"><tbody>${ppl.map(o => { const pg = safeHref(o.page_url), src = safeHref(o.source_url); return `<tr><th scope="row">${pg ? `<a href="${esc(pg)}">${esc(o.name)}</a>` : esc(o.name)}${o.official ? ' <span class="pf-badge">Official</span>' : ''}<small>${esc(o.kind === 'organization' ? 'Company' : 'Person')}</small></th>
+        <td class="wrap small">${esc(o.titles.join(' · '))}</td><td>${src ? `<a class="src" href="${esc(src)}" target="_blank" rel="noopener">Source</a>` : ''}</td></tr>`; }).join('')}</tbody></table></div></section>`;
     }
     const rs = e.restaurants || [];
     if (rs.length) h += `<section class="pf-grp"><div class="sec-hd"><h3>Restaurant licenses</h3><span class="muted">${rs.length} · state food safety inspections</span></div>
-      <div class="tablewrap"><table class="tx-table vd-table" data-tt="off"><tbody>${rs.map(r => `<tr><td><a href="${esc(r.page_url)}">${esc(r.name)}</a><small>${esc([r.kind, r.city, r.licensed_now ? null : 'no longer licensed'].filter(Boolean).join(' · '))}</small></td>
-        <td class="wrap small"><span class="pf-res ${LEVEL[r.last_result_level] || ''}">${esc(r.last_result || 'Not inspected yet')}</span>${r.closures ? ` · ${r.closures} emergency closure${r.closures > 1 ? 's' : ''}` : ''}</td><td class="small">${esc(r.last_inspection || '')}</td></tr>`).join('')}</tbody></table></div></section>`;
+      <div class="tablewrap"><table class="tx-table vd-table" data-tt="off"><tbody>${rs.map(r => { const pg = safeHref(r.page_url); return `<tr><td>${pg ? `<a href="${esc(pg)}">${esc(r.name)}</a>` : esc(r.name)}<small>${esc([r.kind, r.city, r.licensed_now ? null : 'no longer licensed'].filter(Boolean).join(' · '))}</small></td>
+        <td class="wrap small"><span class="pf-res ${LEVEL[r.last_result_level] || ''}">${esc(r.last_result || 'Not inspected yet')}</span>${r.closures ? ` · ${r.closures} emergency closure${r.closures > 1 ? 's' : ''}` : ''}</td><td class="small">${esc(r.last_inspection || '')}</td></tr>`; }).join('')}</tbody></table></div></section>`;
     return h;
   }
   function list(d) {
@@ -197,7 +207,8 @@
   if (!id) return;
   fetch('/api/v1/entities/' + encodeURIComponent(id)).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(j => {
     const e = j.data.entity;
-    if (!embedded && e.page_url && decodeURIComponent(location.pathname.replace(/\/$/, '')) !== decodeURIComponent(e.page_url)) { location.replace(e.page_url); return; }
+    const canon = safeHref(e.page_url);
+    if (!embedded && canon && canon.startsWith('/') && decodeURIComponent(location.pathname.replace(/\/$/, '')) !== decodeURIComponent(canon)) { location.replace(canon); return; }
     D = j.data; draw();
   }).catch(s => {
     if (D) return;

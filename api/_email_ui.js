@@ -67,10 +67,16 @@ function band({tone: t, eyebrow, title, sub}, kicker) {
 const hero = h => `${T()}<tr>${band(h)}</tr></table>`;
 const badge = () => '';
 
-const linkTo = (href, label, cls = 'bc-lk', color = C.link, style = '') => `<a class="${cls}" href="${esc(href)}" style="color:${color};text-decoration:none;${style}">${label}</a>`;
+const safeHref = href => {
+  const s = String(href ?? '').trim();
+  if (!s || /[\x00-\x1f\x7f]/.test(s)) return '#';
+  if (/^https?:\/\//i.test(s) || /^mailto:/i.test(s) || /^\/(?![\/\\])/.test(s) || s.startsWith('#') || /^\{\{\{[^{}\s]+\}\}\}$/.test(s)) return s;
+  return '#';
+};
+const linkTo = (href, label, cls = 'bc-lk', color = C.link, style = '') => `<a class="${cls}" href="${esc(safeHref(href))}" style="color:${color};text-decoration:none;${style}">${label}</a>`;
 const a = (href, label, style = '') => linkTo(href, label, 'bc-lk', C.link, style);
-const link = (href, label) => `<a class="bc-lk" href="${esc(href)}" style="color:${C.link};text-decoration:underline">${label}</a>`;
-const footLink = (href, label) => `<a class="bc-mu" href="${esc(href)}" style="color:${C.muted};text-decoration:underline">${label}</a>`;
+const link = (href, label) => `<a class="bc-lk" href="${esc(safeHref(href))}" style="color:${C.link};text-decoration:underline">${label}</a>`;
+const footLink = (href, label) => `<a class="bc-mu" href="${esc(safeHref(href))}" style="color:${C.muted};text-decoration:underline">${label}</a>`;
 
 // A section head: bold caps title and count over a 2px rule, an "All ›" link on the right when given a URL.
 // t: 'salmon' draws the rule in alert red; everything else is navy. ic is ignored (kept for old callers).
@@ -131,7 +137,7 @@ function stats(cells) {
 
 function button(href, label, o = {}) {
   return `${T('', `margin:${o.mt ?? 8}px 0 ${o.mb ?? 18}px 0`)}<tr><td class="bc-btn" align="center" bgcolor="${C.btn}" style="background-color:${C.btn};border-radius:4px;padding:15px 20px">` +
-    `<a class="bc-btx" href="${esc(href)}" style="font-family:${F};font-size:15px;line-height:18px;font-weight:700;color:${C.btnTx};text-decoration:none;display:inline-block">${esc(label)}</a></td></tr></table>`;
+    `<a class="bc-btx" href="${esc(safeHref(href))}" style="font-family:${F};font-size:15px;line-height:18px;font-weight:700;color:${C.btnTx};text-decoration:none;display:inline-block">${esc(label)}</a></td></tr></table>`;
 }
 
 const box = (inner, style) => `${T('', `margin:${style.m}`)}<tr><td class="bc-sk ${style.cls || ''}" ${style.align ? `align="${style.align}" ` : ''}bgcolor="${C.sunken}" style="background-color:${C.sunken};border-radius:4px;${style.s}">${inner}</td></tr></table>`;
@@ -210,5 +216,5 @@ function adminNotice({subject, preheader: pre, kicker, tone: t = 'blue', icon: i
   return {subject, text, html: layout({title: subject, preheader: pre, kicker, hero: {tone: t, icon: ic, eyebrow, title}, body, footer: footer || adminFooter()})};
 }
 
-module.exports = {adminNotice, SITE, esc, C, F, MONO, TONES, TONES_DARK, BANDS, ICONS, ABOUT, layout, hero, band, badge, section, item, amount, pill, meeting, stats, steps, across, button, note, quote, code,
+module.exports = {adminNotice, SITE, esc, safeHref, C, F, MONO, TONES, TONES_DARK, BANDS, ICONS, ABOUT, layout, hero, band, badge, section, item, amount, pill, meeting, stats, steps, across, button, note, quote, code,
   facts, list, p, small, a, link, footLink, spacer, preheader, adminFooter, darkCss};

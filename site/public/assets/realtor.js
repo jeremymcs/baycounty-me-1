@@ -5,10 +5,14 @@
 (() => {
 const GIS = 'https://gis.baycountyfl.gov/arcgis/rest/services/Admin_A12/MapServer/3/query';
 const PDFMAKE = 'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.10/pdfmake.min.js';
+const PDFMAKE_SRI = 'sha384-vseuUuO/VRMn00lXYd5m/Pk4l/7RjMqhXGf6G0RALy+On0txYb39dQsUQDAd7q5L';
 const VFS = 'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.10/vfs_fonts.min.js';
+const VFS_SRI = 'sha384-nXUiXap6sIVQQCtbYdJPsTOTJwv3rZjOdv8Ckh+3udRCVp3YLpdgHnjpPHD/LaC0';
 const DEF = {primary: '#1e3a76', accent: '#e5564a'};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const safeHref = u => { const s = String(u ?? '').trim(); if (!s || /[\x00-\x1f\x7f]/.test(s)) return ''; return /^https?:\/\//i.test(s) || /^\/(?![\/\\])/.test(s) ? s : ''; };
+const safeImgSrc = u => { const s = String(u ?? '').trim(); if (!s || /[\x00-\x1f\x7f]/.test(s)) return ''; return /^https?:\/\//i.test(s) || /^\/(?![\/\\])/.test(s) || /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) ? s : ''; };
 const usd = n => n == null ? '' : '$' + Math.round(n).toLocaleString('en-US');
 const usd2 = n => n == null ? '' : '$' + Number(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const title = s => String(s || '').toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\b(Ne|Nw|Se|Sw|Us|Cr|Sr)\b/g, m => m.toUpperCase());
@@ -19,7 +23,7 @@ const COLOR = /^#[0-9a-f]{6}$/i;
 const color = (v, d) => COLOR.test(v || '') ? v : d;
 function lum(hex) { const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
 const onColor = hex => lum(hex) > 0.45 ? '#161B24' : '#FFFFFF';
-const nameLink = (id, text, url) => id && window.BC && BC.href && BC.href(id) ? BC.a(id, text) : url && url.startsWith('/') ? `<a href="${esc(url)}">${esc(text)}</a>` : url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text);
+const nameLink = (id, text, url) => { if (id && window.BC && BC.href && BC.href(id)) return BC.a(id, text); const h = safeHref(url); return h ? (h.startsWith('/') ? `<a href="${esc(h)}">${esc(text)}</a>` : `<a href="${esc(h)}" target="_blank" rel="noopener">${esc(text)}</a>`) : esc(text); };
 
 let ME = null, REPORT = null, PICK = null;
 
@@ -141,8 +145,8 @@ function brandNow() {
 }
 function imgPreview() {
   ['logo', 'photo'].forEach(k => {
-    const el = $('prev_' + k);
-    el.innerHTML = IMG[k] ? `<img src="${esc(IMG[k])}" alt="">` : `<span>${k === 'logo' ? 'No logo yet' : 'No photo yet'}</span>`;
+    const el = $('prev_' + k), im = safeImgSrc(IMG[k]);
+    el.innerHTML = im ? `<img src="${esc(im)}" alt="">` : `<span>${k === 'logo' ? 'No logo yet' : 'No photo yet'}</span>`;
     $('rm_' + k).hidden = !IMG[k];
   });
 }
@@ -206,11 +210,12 @@ $('resetColors').addEventListener('click', () => { $('b_color_primary').value = 
 // The branded header used on screen (brand preview and report) and copied into the PDF.
 function brandHead(b) {
   const p = color(b.color_primary, DEF.primary), fg = onColor(p);
+  const logo = safeImgSrc(b.logo), photo = safeImgSrc(b.photo);
   const lines = [b.title, b.phone, b.email, b.website ? b.website.replace(/^https?:\/\//, '') : '', b.license_no ? 'License ' + b.license_no : ''].filter(Boolean);
   return `<div class="rc-band" style="--b1:${p};--b1fg:${fg};--b2:${color(b.color_accent, DEF.accent)}">
-    <div class="rc-band-logo">${b.logo ? `<img src="${esc(b.logo)}" alt="${esc(b.brokerage || 'Logo')}">` : `<b>${esc(b.brokerage || 'Your brokerage')}</b>`}</div>
-    <div class="rc-band-who"><b>${esc(b.agent_name || 'Your name')}</b>${b.brokerage && b.logo ? `<span>${esc(b.brokerage)}</span>` : ''}${lines.map(l => `<span>${esc(l)}</span>`).join('')}</div>
-    ${b.photo ? `<img class="rc-band-photo" src="${esc(b.photo)}" alt="">` : ''}
+    <div class="rc-band-logo">${logo ? `<img src="${esc(logo)}" alt="${esc(b.brokerage || 'Logo')}">` : `<b>${esc(b.brokerage || 'Your brokerage')}</b>`}</div>
+    <div class="rc-band-who"><b>${esc(b.agent_name || 'Your name')}</b>${b.brokerage && logo ? `<span>${esc(b.brokerage)}</span>` : ''}${lines.map(l => `<span>${esc(l)}</span>`).join('')}</div>
+    ${photo ? `<img class="rc-band-photo" src="${esc(photo)}" alt="">` : ''}
   </div>`;
 }
 function brandPreview() { const b = brandNow(); $('brandPrev').style.setProperty('--b2', color(b.color_accent, DEF.accent)); $('brandPrev').innerHTML = brandHead(b) + `<div class="rc-prev-body"><span class="rc-eyebrow">Property report</span><b>825 Ohio Ave</b><small>Lynn Haven, FL 32444</small>${$('b_tagline').value ? `<em>${esc($('b_tagline').value)}</em>` : ''}</div>`; }
@@ -313,7 +318,7 @@ function sectionModel(s) {
       kv('Redevelopment district', d.cra_district ? `${d.cra_district}${d.cra_since ? ` (since ${d.cra_since})` : ''}` : 'Not in a CRA district');
       break;
     }
-    case 'schools': (d.schools || []).forEach(x => kv(x.level, x.school + (x.state_grade ? ` · state grade ${x.state_grade}${x.state_grade_year ? ' (' + x.state_grade_year + ')' : ''}` : ''), {html: x.page_url ? `<a href="${esc(x.page_url)}">${esc(x.school)}</a>${x.state_grade ? ` <span class="muted">· state grade ${esc(x.state_grade)}</span>` : ''}` : null})); break;
+    case 'schools': (d.schools || []).forEach(x => { const h = safeHref(x.page_url); kv(x.level, x.school + (x.state_grade ? ` · state grade ${x.state_grade}${x.state_grade_year ? ' (' + x.state_grade_year + ')' : ''}` : ''), {html: h ? `<a href="${esc(h)}">${esc(x.school)}</a>${x.state_grade ? ` <span class="muted">· state grade ${esc(x.state_grade)}</span>` : ''}` : null}); }); break;
     case 'utilities': {
       (d.services || []).forEach(x => kv(x.service_label || x.service, (x.providers || []).map(p => p.provider).join(', ') || 'Not listed'));
       if ((d.pickup || []).length) m.lists.push({h: 'Pickup days', items: d.pickup.map(p => ({t: `${p.service_label || p.service}: ${Array.isArray(p.days) ? p.days.join(', ') : p.days || p.rule || 'see the provider'}`, sub: [p.provider, p.zone].filter(Boolean).join(' · ')}))});
@@ -365,7 +370,7 @@ function renderReport() {
   const kvH = m => m.kv.length ? `<dl class="rc-kv">${m.kv.map(([k, v, o]) => `<dt>${esc(k)}</dt><dd${o.bold ? ' class="b"' : ''}>${o.html || esc(v)}</dd>`).join('')}</dl>` : '';
   const tbH = m => m.table ? `<div class="rc-tw"><table class="rc-tb" data-tt="off"><thead><tr>${m.table.cols.map((c, i) => `<th class="${m.table.align[i]}">${esc(c)}</th>`).join('')}</tr></thead><tbody>${m.table.rows.map(row => `<tr>${row.map((c, i) => `<td class="${m.table.align[i]}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '';
   const lsH = m => m.lists.map(l => `<h4>${esc(l.h)}</h4>${l.items.length ? `<ul class="rc-list${l.cols === 2 ? ' two' : ''}">${l.items.map(i => `<li><b>${i.html || esc(i.t)}</b>${i.sub ? `<small>${esc(i.sub)}</small>` : ''}</li>`).join('')}</ul>` : `<p class="muted small">${esc(l.empty || 'None on file.')}</p>`}`).join('');
-  const srcH = m => m.sources.length ? `<p class="rc-src">${m.sources.map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.label)} ↗</a>`).join(' ')}</p>` : '';
+  const srcH = m => m.sources.length ? `<p class="rc-src">${m.sources.map(x => { const h = safeHref(x.url); return h ? `<a href="${esc(h)}" target="_blank" rel="noopener">${esc(x.label)} ↗</a>` : `<span>${esc(x.label)}</span>`; }).join(' ')}</p>` : '';
   $('report').innerHTML = `<article class="rc-sheet" style="--b1:${color(b.color_primary, DEF.primary)};--b2:${color(b.color_accent, DEF.accent)}">
     ${brandHead(b)}
     <header class="rc-title"><span class="rc-eyebrow">Property report</span><h2>${esc(r.address || 'This address')}</h2><p>${esc(sub)}</p>
@@ -403,8 +408,8 @@ $('delAcct').addEventListener('click', async () => {
 /* ---------- branded PDF (pdfmake) ----------
    Letter, 40pt margins. Tables fit the page width with short cells on one line; only long text wraps. Each section is
    one unbreakable block, so a heading never sits alone at the bottom of a page. */
-function load(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('load ' + src)); document.head.appendChild(s); }); }
-async function pdfReady() { if (!window.pdfMake) await load(PDFMAKE); if (!window.pdfMake.vfs || !Object.keys(window.pdfMake.vfs).length) await load(VFS); }
+function load(src, integrity) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; } s.onload = res; s.onerror = () => rej(new Error('load ' + src)); document.head.appendChild(s); }); }
+async function pdfReady() { if (!window.pdfMake) await load(PDFMAKE, PDFMAKE_SRI); if (!window.pdfMake.vfs || !Object.keys(window.pdfMake.vfs).length) await load(VFS, VFS_SRI); }
 const DEFAULT_COVER = 'type';
 const RB = t => String(t ?? '').replace(/→/g, 'to').replace(/[←-⇿☀-➿]/g, '');
 function buildDoc(opts = {}) {

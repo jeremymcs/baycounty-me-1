@@ -4,6 +4,8 @@
   const $ = s => document.querySelector(s);
   const $$ = s => [...document.querySelectorAll(s)];
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const safeHref = u => { const s = String(u ?? '').trim(); if (!s || /[\x00-\x1f\x7f]/.test(s)) return ''; return /^https?:\/\//i.test(s) || /^\/(?![\/\\])/.test(s) ? s : ''; };
+  const safeImgSrc = u => { const s = String(u ?? '').trim(); if (!s || /[\x00-\x1f\x7f]/.test(s)) return ''; return /^https?:\/\//i.test(s) || /^\/(?![\/\\])/.test(s) || /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) ? s : ''; };
   const when = s => { if (!s) return '—'; const d = new Date(s); return isNaN(d) ? esc(s) : d.toLocaleString('en-US', {month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'}); };
   const day = s => { if (!s) return ''; const d = new Date(String(s).length <= 10 ? s + 'T12:00:00' : s); return isNaN(d) ? esc(s) : d.toLocaleDateString('en-US', {month: 'short', day: 'numeric', year: 'numeric'}); };
   const ROLE = {viewer: 1, auditor: 1, records: 1, publisher: 2, alert_sender: 3, owner: 4};
@@ -138,8 +140,8 @@
   const dollars = v => v == null || isNaN(v) ? '—' : '$' + Math.round(v).toLocaleString('en-US');
   const pctOf = v => v == null ? '—' : Math.round(v * 100) + '%';
   const cnt = v => v == null ? '—' : Number(v).toLocaleString('en-US');
-  const href = (kind, key) => kind === 'person' ? `/people/${encodeURIComponent(key)}` : `/profile/${kind}/${encodeURIComponent(key)}`;
-  const nameLink = (kind, key, text) => key ? `<a href="${href(kind, key)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text);
+  const href = (kind, key) => safeHref(kind === 'person' ? `/people/${encodeURIComponent(key)}` : `/profile/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`);
+  const nameLink = (kind, key, text) => { const h = key ? href(kind, key) : ''; return h ? `<a href="${esc(h)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text); };
   const kpi = (label, v, sub) => `<div class="kpi"><span class="eyebrow">${esc(label)}</span><span class="v">${v}</span>${sub ? `<span class="s">${sub}</span>` : ''}</div>`;
   const VOTE_LBL = {yes: 'Yes', no: 'No', absent: 'Absent', abstain: 'Abstained', other: 'Not recorded'};
   const voteTag = v => `<span class="tag ${v === 'yes' ? 'yes' : v === 'no' ? 'no' : ''}">${VOTE_LBL[v] || esc(v)}</span>`;
@@ -170,13 +172,13 @@
   const who = j => j.official ? `<div class="ob-who"><span class="av" aria-hidden="true" data-report="skip">${esc(j.official.name.split(/\s+/).map(w => w[0]).slice(0, 2).join(''))}</span><div>
       <h2>${nameLink('person', j.official.person_id, j.official.name)}</h2><p>${esc(j.official.seat)} · ${esc(j.official.body)}, ${esc(j.government)}${j.official.since ? ` · since ${day(j.official.since)}` : ''}${j.official.former ? ' · former member' : ''}</p></div></div>`
     : `<p class="readonly">No seat on record is tied to this account yet. Ask BayCounty.me to link your seat.</p>`;
-  const voteRow = v => `<tr><td class="nw">${day(v.date)}</td><td>${voteTag(v.vote)}${v.on_losing_side ? ' <span title="On the losing side">•</span>' : ''}</td>
-    <td class="long">${v.source_url ? `<a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.headline || 'Motion')}</a>` : esc(v.headline || 'Motion')}${v.amount ? ` <b>${dollars(v.amount)}</b>` : ''}</td>
-    <td class="nw">${esc(v.outcome ? v.outcome[0].toUpperCase() + v.outcome.slice(1) : '')}${/^\d+\s*-\s*\d+$/.test(v.tally || '') ? ' ' + esc(v.tally) : ''}</td></tr>`;
-  const mtgCard = (m, items = 40) => `<li><div class="when">${mtgTime(m)}</div>
-    <div class="meta"><span>${esc(m.board_name)}</span><span>${esc(m.title)}</span>${m.location ? `<span>${esc(m.location)}</span>` : ''}${m.status === 'cancelled' ? '<span class="tag no">Cancelled</span>' : m.status === 'expected' ? '<span class="tag">Expected (agenda not posted yet)</span>' : m.agenda_url ? '<span class="tag soon">Agenda posted</span>' : ''}</div>
-    ${m.agenda_url || m.packet_url ? `<div class="links">${m.agenda_url ? `<a class="btn quiet" href="${esc(m.agenda_url)}" target="_blank" rel="noopener">Agenda</a>` : ''}${m.packet_url ? `<a class="btn quiet" href="${esc(m.packet_url)}" target="_blank" rel="noopener">Full packet</a>` : ''}</div>` : ''}
-    ${m.items.length ? `<ol>${m.items.slice(0, items).map(i => `<li>${esc(i.title)}${i.amount ? ` <b>${esc(i.amount)}</b>` : ''}</li>`).join('')}</ol>${m.items.length > items ? `<p class="ob-note">And ${m.items.length - items} more items on the agenda.</p>` : ''}` : `<p class="ob-note">${m.agenda_url ? 'The items haven’t been read from this agenda yet. Open the agenda for the list.' : 'No agenda posted yet.'}</p>`}</li>`;
+  const voteRow = v => { const su = safeHref(v.source_url); return `<tr><td class="nw">${day(v.date)}</td><td>${voteTag(v.vote)}${v.on_losing_side ? ' <span title="On the losing side">•</span>' : ''}</td>
+    <td class="long">${su ? `<a href="${esc(su)}" target="_blank" rel="noopener">${esc(v.headline || 'Motion')}</a>` : esc(v.headline || 'Motion')}${v.amount ? ` <b>${dollars(v.amount)}</b>` : ''}</td>
+    <td class="nw">${esc(v.outcome ? v.outcome[0].toUpperCase() + v.outcome.slice(1) : '')}${/^\d+\s*-\s*\d+$/.test(v.tally || '') ? ' ' + esc(v.tally) : ''}</td></tr>`; };
+  const mtgCard = (m, items = 40) => { const ag = safeHref(m.agenda_url), pk = safeHref(m.packet_url); return `<li><div class="when">${mtgTime(m)}</div>
+    <div class="meta"><span>${esc(m.board_name)}</span><span>${esc(m.title)}</span>${m.location ? `<span>${esc(m.location)}</span>` : ''}${m.status === 'cancelled' ? '<span class="tag no">Cancelled</span>' : m.status === 'expected' ? '<span class="tag">Expected (agenda not posted yet)</span>' : ag ? '<span class="tag soon">Agenda posted</span>' : ''}</div>
+    ${ag || pk ? `<div class="links">${ag ? `<a class="btn quiet" href="${esc(ag)}" target="_blank" rel="noopener">Agenda</a>` : ''}${pk ? `<a class="btn quiet" href="${esc(pk)}" target="_blank" rel="noopener">Full packet</a>` : ''}</div>` : ''}
+    ${m.items.length ? `<ol>${m.items.slice(0, items).map(i => `<li>${esc(i.title)}${i.amount ? ` <b>${esc(i.amount)}</b>` : ''}</li>`).join('')}</ol>${m.items.length > items ? `<p class="ob-note">And ${m.items.length - items} more items on the agenda.</p>` : ''}` : `<p class="ob-note">${ag ? 'The items haven’t been read from this agenda yet. Open the agenda for the list.' : 'No agenda posted yet.'}</p>`}</li>`; };
   const empty = (cols, text) => `<tr><td colspan="${cols}" class="empty">${text}</td></tr>`;
 
   // The last meeting in a few lines: what passed, the minutes, and the two or three votes worth knowing (not every vote).
@@ -187,7 +189,8 @@
     const where = (l.boards.length ? l.boards : l.meetings.map(m => m.board_name)).join(' and ');
     const parts = [plural(l.motions, 'motion'), l.passed && `${cnt(l.passed)} passed`, l.failed && `${cnt(l.failed)} failed`, l.tabled && `${cnt(l.tabled)} tabled or continued`,
       l.split ? plural(l.split, 'split vote') : 'every vote unanimous'].filter(Boolean).join(', ');
-    const src = l.minutes_url ? `<a href="${esc(l.minutes_url)}" target="_blank" rel="noopener">Minutes</a>` : l.source_url ? `<a href="${esc(l.source_url)}" target="_blank" rel="noopener">Source</a>` : '';
+    const mu = safeHref(l.minutes_url), su = safeHref(l.source_url);
+    const src = mu ? `<a href="${esc(mu)}" target="_blank" rel="noopener">Minutes</a>` : su ? `<a href="${esc(su)}" target="_blank" rel="noopener">Source</a>` : '';
     return `<div class="recap"><p class="sum"><b>${esc(longDay(l.date))}</b>${where ? ' · ' + esc(where) : ''}. ${esc(parts)}.${src ? ' ' + src : ''}</p>
       ${l.since.length ? `<p class="ob-note">Minutes from ${l.since.map(m => `the ${esc(new Date(m.date + 'T12:00:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric'}))} ${esc(m.board_name)} meeting`).join(' and ')} aren’t posted yet, so this is the latest meeting with votes on record.</p>` : ''}
       <ul class="key">${l.key.map(v => `<li><b>${esc(v.headline || 'Motion')}</b>
@@ -199,7 +202,7 @@
   async function loadBrief() {
     const j = await board(), b = j.briefing || {}, day1 = b.day || [], me = j.official;
     const first = me ? me.name.split(/\s+/)[0] : null;
-    const links = m => m.agenda_url || m.packet_url ? `<p>${m.agenda_url ? `<a href="${esc(m.agenda_url)}" target="_blank" rel="noopener">Agenda</a>` : ''}${m.agenda_url && m.packet_url ? ' · ' : ''}${m.packet_url ? `<a href="${esc(m.packet_url)}" target="_blank" rel="noopener">Full packet</a>` : ''}</p>` : '';
+    const links = m => { const ag = safeHref(m.agenda_url), pk = safeHref(m.packet_url); return ag || pk ? `<p>${ag ? `<a href="${esc(ag)}" target="_blank" rel="noopener">Agenda</a>` : ''}${ag && pk ? ' · ' : ''}${pk ? `<a href="${esc(pk)}" target="_blank" rel="noopener">Full packet</a>` : ''}</p>` : ''; };
     // Each meeting that day: its agenda items, each with room to write.
     const agenda = m => `<h2 class="h2">${esc(m.board_name)}${day1.length > 1 ? ' · ' + esc(mtgTime(m).split(', ').slice(-1)[0]) : ''}${m.items.length ? `: ${plural(m.items.length, 'agenda item')}` : ''}</h2>
       <div class="brief-head"><p>${[m.title, m.location].filter(Boolean).map(esc).join(' · ')}</p>${links(m)}</div>
@@ -232,8 +235,8 @@
     $('#ag-kpis').innerHTML = kpi('Meetings, next 90 days', cnt(up.length), `${cnt(up.filter(m => m.agenda_url).length)} with an agenda posted`) + kpi('Agenda items', cnt(items), '') +
       kpi('Items with a dollar amount', cnt(mi), mt ? cash(mt) + ' in all' : '');
     $('#ag-next').innerHTML = up.map(m => mtgCard(m)).join('') || '<li class="muted small">No meetings on the calendar for the next 90 days.</li>';
-    $('#ag-past tbody').innerHTML = past.map(m => `<tr><td class="nw">${day(m.date)}</td><td class="nw">${esc(m.board_name)}</td><td>${esc(m.title)}</td>
-      <td class="nw">${[m.agenda_url && `<a href="${esc(m.agenda_url)}" target="_blank" rel="noopener">Agenda</a>`, m.packet_url && `<a href="${esc(m.packet_url)}" target="_blank" rel="noopener">Packet</a>`, m.minutes_url && `<a href="${esc(m.minutes_url)}" target="_blank" rel="noopener">Minutes</a>`].filter(Boolean).join(' · ') || '—'}</td></tr>`).join('') || empty(4, 'None on record.');
+    $('#ag-past tbody').innerHTML = past.map(m => { const ag = safeHref(m.agenda_url), pk = safeHref(m.packet_url), mn = safeHref(m.minutes_url); return `<tr><td class="nw">${day(m.date)}</td><td class="nw">${esc(m.board_name)}</td><td>${esc(m.title)}</td>
+      <td class="nw">${[ag && `<a href="${esc(ag)}" target="_blank" rel="noopener">Agenda</a>`, pk && `<a href="${esc(pk)}" target="_blank" rel="noopener">Packet</a>`, mn && `<a href="${esc(mn)}" target="_blank" rel="noopener">Minutes</a>`].filter(Boolean).join(' · ') || '—'}</td></tr>`; }).join('') || empty(4, 'None on record.');
   }
 
   async function loadVotes() {
@@ -284,7 +287,7 @@
       <div class="tw"><table class="t"><thead><tr><th>Payee</th><th class="num">Payments</th><th class="num">Total</th></tr></thead><tbody>
       ${book.top_payees.map(p => `<tr><td>${p.payee_entity_id ? `<a href="/profile/vendor/${encodeURIComponent(p.payee_entity_id.replace(/^vendor:/, ''))}" target="_blank" rel="noopener">${esc(p.payee)}</a>` : esc(p.payee)}</td><td class="num">${cnt(p.payments)}</td><td class="num">${dollars(p.total)}</td></tr>`).join('')}</tbody></table></div>` : '';
     $('#nb-contracts').innerHTML = `<h2 class="h2">Contracts approved since ${day(ct.from)}</h2>` + (ct.rows.length ? `<div class="tw"><table class="t"><thead><tr><th>Date</th><th>Vendor</th><th class="num">Amount</th><th>For</th></tr></thead><tbody>
-      ${ct.rows.map(c => `<tr><td class="nw">${day(c.date)}</td><td class="nw">${nameLink('vendor', c.vendor_id, c.vendor)}</td><td class="num">${dollars(c.amount)}</td><td class="long">${c.source_url ? `<a href="${esc(c.source_url)}" target="_blank" rel="noopener">${esc(c.purpose || 'Contract')}</a>` : esc(c.purpose || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="readonly">No contracts on record for the last 12 months.</p>');
+      ${ct.rows.map(c => { const su = safeHref(c.source_url); return `<tr><td class="nw">${day(c.date)}</td><td class="nw">${nameLink('vendor', c.vendor_id, c.vendor)}</td><td class="num">${dollars(c.amount)}</td><td class="long">${su ? `<a href="${esc(su)}" target="_blank" rel="noopener">${esc(c.purpose || 'Contract')}</a>` : esc(c.purpose || '')}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="readonly">No contracts on record for the last 12 months.</p>');
   }
 
   // ---------- PDF reports (site/report.js) ----------
@@ -459,7 +462,7 @@
     held: ['held', 'Doesn’t add up'], not_published: ['done', 'Not published after review'], withdrawn: ['done', 'Withdrawn']};
   const CK = {match: 'Matches', mismatch: 'Doesn’t match', missing: 'Missing', unconfirmed: 'Couldn’t confirm'};
   const findings = c => !c || !c.findings || !c.findings.length ? '' : `<details class="ck"><summary>${c.counts.match || 0} matched · ${(c.counts.mismatch || 0) + (c.counts.missing || 0)} didn’t match or missing · ${c.counts.unconfirmed || 0} couldn’t confirm</summary>
-    <ul>${c.findings.map(x => `<li><span class="status ${x.status === 'unconfirmed' ? 'pending' : 'held'}">${CK[x.status]}</span> <b>${esc(x.check)}</b> ${esc(x.detail || '')}${x.source_url ? ` <a href="${esc(x.source_url)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}</li>`).join('')}</ul></details>`;
+    <ul>${c.findings.map(x => { const su = safeHref(x.source_url); return `<li><span class="status ${x.status === 'unconfirmed' ? 'pending' : 'held'}">${CK[x.status]}</span> <b>${esc(x.check)}</b> ${esc(x.detail || '')}${su ? ` <a href="${esc(su)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}</li>`; }).join('')}</ul></details>`;
   const openBooks = $('#app').dataset.openBooks === '1';
   let sub = null, subKind = 'checkbook', pv = null;
   const toB64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('The file couldn’t be read.')); r.readAsDataURL(f); });
@@ -479,7 +482,7 @@
     $('#sub-inbox').hidden = !sub.address; $('#sub-addr').textContent = sub.address || '';
     $('#sub-senders').innerHTML = (sub.senders || []).length ? 'Allowed to send: ' + sub.senders.map(a => `<code>${esc(a)}</code>`).join(', ') + (can('owner') ? ' · <a href="#people">Change under People</a>' : '')
       : 'No one is allowed to email files in yet.' + (can('owner') ? ' Add addresses under People.' : ' Ask an owner here to add your address.');
-    $('#sub-tpl').innerHTML = 'No export handy? Column templates: ' + Object.keys(sub.templates).map(k => `<a href="/api/gov?action=template&workspace=${encodeURIComponent(ws)}&kind=${k}">${esc(me.record_kinds[k].label)}</a>`).join(' · ') + '.';
+    $('#sub-tpl').innerHTML = 'No export handy? Column templates: ' + Object.keys(sub.templates).map(k => `<a href="/api/gov?action=template&workspace=${encodeURIComponent(ws)}&kind=${encodeURIComponent(k)}">${esc(me.record_kinds[k].label)}</a>`).join(' · ') + '.';
     $('#sub-list').innerHTML = sub.files.length ? sub.files.map(f => {
       const st = ST[f.status] || ['done', f.status];
       const period = f.period_start && f.period_end && f.period_start !== f.period_end ? `${day(f.period_start)} to ${day(f.period_end)}` : f.period_end ? day(f.period_end) : '';
@@ -496,10 +499,10 @@
     }).join('') : '<li class="muted small">Nothing sent yet. Your first file shows up here.</li>';
     const feeds = sub.feeds || [];
     $('#sub-feeds-w').hidden = !feeds.length;
-    $('#sub-feeds').innerHTML = feeds.map(f => `<li><div class="grow"><h3>${esc(f.name)} ${f.agreed ? '<span class="status fixed">You agreed</span>' : ''}</h3>
-      <div class="meta"><span><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.url.replace(/^https?:\/\//, '').slice(0, 60))}</a></span>${f.how_often ? `<span>${esc(f.how_often)}</span>` : ''}${f.agreed ? `<span>By ${esc(f.agreed_by)}, ${when(f.agreed_at)}</span>` : ''}</div>
+    $('#sub-feeds').innerHTML = feeds.map(f => { const fu = safeHref(f.url); return `<li><div class="grow"><h3>${esc(f.name)} ${f.agreed ? '<span class="status fixed">You agreed</span>' : ''}</h3>
+      <div class="meta"><span>${fu ? `<a href="${esc(fu)}" target="_blank" rel="noopener">${esc(fu.replace(/^https?:\/\//, '').slice(0, 60))}</a>` : esc(String(f.url || '').replace(/^https?:\/\//, '').slice(0, 60))}</span>${f.how_often ? `<span>${esc(f.how_often)}</span>` : ''}${f.agreed ? `<span>By ${esc(f.agreed_by)}, ${when(f.agreed_at)}</span>` : ''}</div>
       ${f.takes ? `<p class="body">${esc(f.takes)}</p>` : ''}</div>
-      ${can('submit') ? `<div class="row"><button class="btn${f.agreed ? ' quiet' : ''}" type="button" data-feed="${esc(f.url)}" data-agree="${f.agreed ? '0' : '1'}">${f.agreed ? 'Take back' : 'Yes, this is right'}</button></div>` : ''}</li>`).join('');
+      ${can('submit') ? `<div class="row"><button class="btn${f.agreed ? ' quiet' : ''}" type="button" data-feed="${esc(f.url)}" data-agree="${f.agreed ? '0' : '1'}">${f.agreed ? 'Take back' : 'Yes, this is right'}</button></div>` : ''}</li>`; }).join('');
   }
   $('#sub-feeds').addEventListener('click', async e => {
     const b = e.target.closest('[data-feed]');
@@ -608,7 +611,8 @@
       if (r.status === 'published') {
         const p = r.published || {};
         const msg = `Every check matched our own records. Published ${n0(p.rows)} rows${p.individuals_withheld ? `, ${p.individuals_withheld} without a private person’s name` : ''}.`;
-        $('#sub-msg').innerHTML = esc(msg) + (p.page && (!FINANCE.includes(r.kind) || openBooks) ? ` <a href="${esc(p.page)}" target="_blank" rel="noopener">See it on the site</a>` : '');
+        const pg = safeHref(p.page);
+        $('#sub-msg').innerHTML = esc(msg) + (pg && (!FINANCE.includes(r.kind) || openBooks) ? ` <a href="${esc(pg)}" target="_blank" rel="noopener">See it on the site</a>` : '');
       } else $('#sub-msg').innerHTML = `<b>Thanks, it’s in.</b> ${esc(r.message || '')} You can see what didn’t match under Files sent.`;
       await loadSubmit();
     } catch (err) { btn.disabled = false; ($('#sub-pv').hidden ? $('#sub-msg') : $('#sub-err')).textContent = err.message; }
@@ -643,8 +647,8 @@
     recCols = recRows.length ? Object.keys(recRows[0]).filter(c => !SKIP.has(c)).slice(0, 7) : [];
     $('#rec-count').textContent = `${recRows.length} row${recRows.length === 1 ? '' : 's'} · read only`;
     $('#rec-t thead').innerHTML = recRows.length ? `<tr>${recCols.map(c => `<th>${esc(label(c))}</th>`).join('')}<th></th></tr>` : '';
-    $('#rec-t tbody').innerHTML = recRows.length ? recRows.map((r, i) => `<tr>${recCols.map(c => `<td title="${esc(cell(r[c]))}">${esc(cell(r[c]))}</td>`).join('')}
-      <td class="act">${r.source_url ? `<a class="btn quiet" href="${esc(r.source_url)}" target="_blank" rel="noopener">Source</a>` : ''}<button class="btn" type="button" data-flag-row="${i}">Flag</button></td></tr>`).join('')
+    $('#rec-t tbody').innerHTML = recRows.length ? recRows.map((r, i) => { const su = safeHref(r.source_url); return `<tr>${recCols.map(c => `<td title="${esc(cell(r[c]))}">${esc(cell(r[c]))}</td>`).join('')}
+      <td class="act">${su ? `<a class="btn quiet" href="${esc(su)}" target="_blank" rel="noopener">Source</a>` : ''}<button class="btn" type="button" data-flag-row="${i}">Flag</button></td></tr>`; }).join('')
       : `<tr><td class="empty">Nothing on file for ${esc(wsInfo.name)} in this dataset.</td></tr>`;
   }
   $('#rec-pick').addEventListener('change', loadRecords);

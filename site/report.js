@@ -5,7 +5,10 @@
    with data-report="skip" are left out. */
 (() => {
 const PDFMAKE = 'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.10/pdfmake.min.js';
+const PDFMAKE_SRI = 'sha384-vseuUuO/VRMn00lXYd5m/Pk4l/7RjMqhXGf6G0RALy+On0txYb39dQsUQDAd7q5L';
 const VFS = 'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.10/vfs_fonts.min.js';
+const VFS_SRI = 'sha384-nXUiXap6sIVQQCtbYdJPsTOTJwv3rZjOdv8Ckh+3udRCVp3YLpdgHnjpPHD/LaC0';
+const safeHref = u => { const s = String(u ?? '').trim(); if (!s || /[\x00-\x1f\x7f]/.test(s)) return ''; return /^https?:\/\//i.test(s) || /^\/(?![\/\\])/.test(s) ? s : ''; };
 const C = {navy: '#1E3A76', blue: '#3F6FB0', salmon: '#E5564A', amber: '#FFB84D', ink: '#161B24', muted: '#5A6372', faint: '#8A93A1', line: '#E1E6ED', sunken: '#EEF2F7', bg: '#F6F8FB'};
 const LIGHT = {bg: '#F6F8FB', surface: '#FFFFFF', sunken: '#EEF2F7', ink: '#161B24', muted: '#5A6372', faint: '#8A93A1', line: '#E1E6ED', navy: '#1E3A76', blue: '#3F6FB0', salmon: '#E5564A', amber: '#FFB84D',
   water: '#C9DCEF', land: '#FBFCFD', landline: '#AFC2D8', city: '#EEF1F5', cityline: '#CDD6E1', s1: '#2a78d6', s2: '#eb6834', s3: '#1baf7a', s4: '#eda100', s5: '#e87ba4',
@@ -15,8 +18,8 @@ const LIGHT = {bg: '#F6F8FB', surface: '#FFFFFF', sunken: '#EEF2F7', ink: '#161B
 const PORTRAIT = {w: 532, h: 682}, LANDSCAPE = {w: 712, h: 502};
 let W = PORTRAIT.w, PAGE_H = PORTRAIT.h, WANT_LANDSCAPE = false, WIDE = 0;
 
-function load(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('load ' + src)); document.head.appendChild(s); }); }
-async function ready() { if (!window.pdfMake) await load(PDFMAKE); if (!window.pdfMake.vfs || !Object.keys(window.pdfMake.vfs).length) await load(VFS); await fonts(); }
+function load(src, integrity) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; } s.onload = res; s.onerror = () => rej(new Error('load ' + src)); document.head.appendChild(s); }); }
+async function ready() { if (!window.pdfMake) await load(PDFMAKE, PDFMAKE_SRI); if (!window.pdfMake.vfs || !Object.keys(window.pdfMake.vfs).length) await load(VFS, VFS_SRI); await fonts(); }
 
 /* ---------- text measuring ----------
    Table columns are sized from the real width of their text in the PDF's own font (pdfmake's Roboto, loaded from
@@ -68,7 +71,7 @@ function bgOf(el) { const s = el.getAttribute('style') || ''; const m = s.match(
 function pct(el, prop) { const s = el.getAttribute('style') || ''; const m = s.match(new RegExp(prop + ':\\s*([\\d.]+)%')); return m ? +m[1] / 100 : 0; }
 
 /* ---------- inline text ---------- */
-const abs = h => { try { return new URL(h, location.href).href; } catch (e) { return h; } };
+const abs = h => { const ok = safeHref(h); if (!ok) return ''; try { const u = new URL(ok, location.href).href; return /^https?:\/\//i.test(u) ? u : ''; } catch (e) { return ''; } };
 // Block children start and end on their own line; children of a row (display:flex) stay on one line, separated by a dot.
 const endsLine = out => !out.length || /\n$/.test(out[out.length - 1].text || '');
 function inline(el, base = {}) {
@@ -88,7 +91,7 @@ function inline(el, base = {}) {
     if (tag === 'SMALL' || cls.contains('muted') || cls.contains('small') || cls.contains('src') || cls.contains('r-s')) st.color = C.muted;
     if (tag === 'MARK') st.background = '#FFE6B3';
     if (cls.contains('v-no')) st.color = '#A86A00';
-    if (tag === 'A' && n.getAttribute('href') && !n.getAttribute('href').startsWith('#')) { st.link = abs(n.getAttribute('href')); st.color = C.blue; }
+    if (tag === 'A' && n.getAttribute('href') && !n.getAttribute('href').startsWith('#')) { const u = abs(n.getAttribute('href')); if (u) { st.link = u; st.color = C.blue; } }
     let kid;
     if (cls.contains('badge')) kid = [{text: ' ' + n.textContent.replace(/^[✓!]\s*/, '').trim() + ' ', fontSize: 7, color: cls.contains('warn') ? '#A86A00' : cls.contains('ok') ? '#1F7A4D' : C.muted, bold: true}];
     else if (cls.contains('ar')) kid = [{text: glyphs(n.textContent.trim()), bold: true, color: /▲/.test(n.textContent) ? C.salmon : C.blue}];
