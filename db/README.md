@@ -66,6 +66,35 @@ Paste the file as-is, or with literal `\n` for line breaks. Without it, the code
 the certificate (the previous behavior). After setting it, check `/admin` still loads; if it fails with a certificate error,
 the pooler host doesn't match the certificate, so remove the variable and report it.
 
+## Production migrations, indexes, and advisor operations
+
+- **Single-transaction migrations and `CREATE INDEX CONCURRENTLY`:** `db/scripts/load.py --migrate` applies all pending
+  files inside one database transaction, so `CREATE INDEX CONCURRENTLY` cannot run inside a migration file (Postgres
+  rejects concurrent index builds inside a transaction block). For large production tables where a write lock matters,
+  use a two-step rollout:
+  1. Build the index outside the transaction first (via `psql` or the Supabase SQL editor with autocommit on):
+     `CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON <schema>.<table> (<column>);`
+  2. Commit a matching migration using `CREATE INDEX IF NOT EXISTS <name> ON <schema>.<table> (<column>);` so
+     `load.py --migrate` becomes an instant no-op in production while clean CI databases still build the index.
+- **Pruning `unused_index` candidates:** do not drop indexes from a single point-in-time advisor report. Wait through
+  at least one full weekly refresh/digest cycle, then inspect `pg_stat_user_indexes` (`idx_scan`, `idx_tup_read`,
+  `idx_tup_fetch`, `pg_size_pretty(pg_relation_size(indexrelid))`). Before running `DROP INDEX CONCURRENTLY <schema>.<name>;`,
+  confirm the index does not enforce a primary key, unique constraint, or FK lookup, and is not used solely by monthly,
+  quarterly, or election-day jobs.
+- **Auth DB connection strategy:** in the Supabase Dashboard (Project Settings > Auth > Connection settings), switch
+  the Auth DB Connection Strategy from the absolute `10` connection cap to a percentage allocation so Auth scales
+  automatically when compute is resized instead of starving or under-using the pool.
+- **Provisioning `app_api` for Wave 3 `DATABASE_URL` rotation:** migration `0116` creates the least-privilege role
+  template `app_api` with `NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS` and scoped `USAGE`, DML, sequence,
+  and `EXECUTE` grants across `public` (without writes to `public.schema_migrations`) and the private app schemas.
+  To rotate Vercel's `DATABASE_URL` off the `postgres` superuser in Wave 3:
+  1. Generate a strong password in your secret manager and enable login out of band (never commit credentials):
+     `ALTER ROLE app_api WITH LOGIN PASSWORD '<generated-password>';`
+  2. Before cutting traffic over, verify RLS policy coverage (or decide explicitly whether server-side routes require
+     `BYPASSRLS` or dedicated policies) and smoke-test `/api/*`, `/admin`, and `/finance` against the new URI.
+  3. Update `DATABASE_URL` in Vercel (and GitHub Actions only if a separate migrator role is not kept), redeploy, and
+     rotate the old password afterward. Keep DDL migrations running under the owner/migrator role, not `app_api`.
+
 ## Change tracking and rule alerts (migration 0008)
 
 From 0008 on, the loader compares each dataset with the previous sync by `record_hash`: unchanged rows stay as they

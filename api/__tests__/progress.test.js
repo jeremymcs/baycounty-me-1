@@ -1,7 +1,7 @@
 // Import progress (api/_progress.js): the numbers behind /data-sources#progress, /api/v1/import-progress and /admin.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {summarize} = require('../_progress');
+const {summarize, publicProgress} = require('../_progress');
 
 const NOW = '2026-10-26T12:00:00Z';
 const rows = [
@@ -69,4 +69,27 @@ test('nothing yet', () => {
   const d = summarize([], [], {now: NOW});
   assert.equal(d.phase.key, 'not_started');
   assert.equal(d.boards.length, 0);
+});
+
+test('publicProgress invokes rpc/get_minutes_progress and summarizes rows and runs', async () => {
+  const calls = [];
+  const rest = async path => {
+    calls.push(path);
+    if (path === 'rpc/get_minutes_progress') return {rows};
+    return {rows: [{dataset: 'minutes_votes', notes: 'model: x', status: 'ok', started_at: NOW}]};
+  };
+  const d = await publicProgress(rest);
+  assert.equal(calls[0], 'rpc/get_minutes_progress');
+  assert.match(calls[1], /^ingest_runs\?/);
+  assert.equal(d.installed, true);
+  assert.equal(d.totals.found, 45);
+  assert.equal(d.totals.captured, 33);
+  assert.deepEqual(d.runs.map(r => r.kind), ['read']);
+});
+
+test('publicProgress returns installed=false on 400/502 from rpc', async () => {
+  for (const status of [400, 502]) {
+    const d = await publicProgress(async () => { throw Object.assign(new Error(`database ${status}`), {status}); });
+    assert.deepEqual(d, {installed: false, note: 'Progress numbers aren’t available right now.'});
+  }
 });

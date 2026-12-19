@@ -1,5 +1,5 @@
 // Progress of the data backfill: how many minutes files each board's archive lists per year, how many we have
-// captured, read and checked. Counts only. Read from the public view minutes_progress (db/migrations/0055) and the
+// captured, read and checked. Counts only. Read from the public RPC get_minutes_progress (view minutes_progress, db/migrations/0055 & 0116) and the
 // public ingest_runs log. Used by GET /api/v1/import-progress (the live section on /data-sources) and, with costs
 // added, by the /admin "Import progress" tab. Files starting with _ are not routes.
 const FIRST_YEAR = 2016;
@@ -132,7 +132,7 @@ const RUNS_QUERY = 'ingest_runs?select=dataset,started_at,finished_at,status,row
 // Public: through the database's REST API (anon key), like the rest of /api/v1.
 async function publicProgress(rest) {
   let rows;
-  try { rows = (await rest('minutes_progress?select=*&limit=2000')).rows; }
+  try { rows = (await rest('rpc/get_minutes_progress')).rows; }
   catch (e) { if (e.status === 502 || e.status === 400) return {installed: false, note: 'Progress numbers aren’t available right now.'}; throw e; }
   let runs = [];
   try { runs = (await rest(RUNS_QUERY)).rows; } catch (e) { runs = []; }
