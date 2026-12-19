@@ -304,6 +304,9 @@ async function searchEntities(req, catalog, {q: text = '', kind = '', limit = 20
   const pm = meta(catalog, 'entity-profiles');
   if (!pm) return [];
   const t = String(text).trim().slice(0, 80), k = String(kind || '').trim();
+  if (k && !Object.prototype.hasOwnProperty.call(KIND_LABEL, k)) {
+    throw Object.assign(new Error(`Unknown entity kind. Allowed: ${Object.keys(KIND_LABEL).join(', ')}.`), {status: 400, expose: true});
+  }
   if (!t) throw Object.assign(new Error('Add ?q= with a name, e.g. ?q=dewberry.'), {status: 400, expose: true});
   const lim = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
   let rows;

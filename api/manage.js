@@ -9,11 +9,62 @@
 // GOVS here is _alerts.LISTS: the countywide weekly email ('week') and each government, each a Resend segment.
 // The token is signed with ALERTS_SECRET and tied to the address (_alerts.prefsToken). It doesn't expire, so the
 // link in every email keeps working; changing ALERTS_SECRET invalidates all of them.
+const crypto = require('crypto');
 const {LISTS: GOVS, ALL_SEGMENT, FROM, resend, esc, emailShell, button, sameOrigin, claimConfirmSend, readPrefsToken, prefsUrl, setPrefsProperty, page} = require('./_alerts');
+const {ipOf, rateLimit, sha256} = require('./_gate');
+const {readKeyRing} = require('./_env');
 
 const KEY = () => process.env.RESEND_FULL_KEY;
 const segToGov = Object.fromEntries(Object.entries(GOVS).map(([k, [, id]]) => [id, k]));
 const enc = encodeURIComponent;
+const CSRF_COOKIE = 'bcm_csrf';
+const CSRF_TTL_MS = 2 * 3600e3;
+
+function cookieValue(req, name) {
+  for (const part of String((req && req.headers && req.headers.cookie) || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      const v = part.slice(idx + 1).trim();
+      try { return decodeURIComponent(v); } catch (e) { return v; }
+    }
+  }
+  return null;
+}
+function makeCsrfToken() {
+  const nonce = crypto.randomBytes(16).toString('base64url');
+  const exp = String(Date.now() + CSRF_TTL_MS);
+  const ring = readKeyRing('ALERTS_SECRET', 'ALERTS_SECRET_PREVIOUS', 'ALERTS_SECRET_PREVIOUS_UNTIL');
+  const sig = crypto.createHmac('sha256', ring.current).update(`manage-csrf-v1.${nonce}.${exp}`).digest('base64url');
+  return `${nonce}.${exp}.${sig}`;
+}
+function validCsrfToken(tok) {
+  const parts = String(tok || '').split('.');
+  if (parts.length !== 3) return false;
+  const [nonce, exp, sig] = parts;
+  if (!nonce || !/^\d{13,15}$/.test(exp) || !sig) return false;
+  if (Number(exp) <= Date.now()) return false;
+  try {
+    return readKeyRing('ALERTS_SECRET', 'ALERTS_SECRET_PREVIOUS', 'ALERTS_SECRET_PREVIOUS_UNTIL')
+      .verifyHmac(`manage-csrf-v1.${nonce}.${exp}`, sig, 'base64url');
+  } catch (e) { return false; }
+}
+function verifyCsrf(req, formTok) {
+  const cTok = cookieValue(req, CSRF_COOKIE);
+  const fTok = String(formTok || '');
+  if (!cTok || !fTok) return false;
+  const a = Buffer.from(cTok, 'utf8'), b = Buffer.from(fTok, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  return validCsrfToken(cTok);
+}
+function ensureCsrf(req, res) {
+  const existing = cookieValue(req, CSRF_COOKIE);
+  if (existing && validCsrfToken(existing)) return existing;
+  const tok = makeCsrfToken();
+  res.setHeader('Set-Cookie', `${CSRF_COOKIE}=${tok}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(CSRF_TTL_MS / 1000)}`);
+  return tok;
+}
 
 async function following(email, key) {
   const r = await resend(`/contacts/${enc(email)}/segments`, 'GET', null, key);
@@ -82,19 +133,19 @@ const MSG = {saved: 'Saved. You’ll get the weekly emails checked below.', stop
   erased: 'Your email address, alert subscriptions and queued alerts have been permanently deleted.',
   removed: 'That alert is turned off.', error: 'Something went wrong. Please try again.', sent: 'If that address gets BayCounty.me email, a link to manage it is on its way.'};
 
-function linkForm(note) {
+function linkForm(note, csrf = '') {
   return page('Manage your alerts', `<h1>Manage your BayCounty.me emails</h1>${note ? `<p class="note">${esc(note)}</p>` : ''}<p>Enter your email address and we’ll send you a link to change what you follow or unsubscribe.</p>
-<form method="post" action="/api/manage"><input type="hidden" name="action" value="send_link"><input type="email" name="email" required maxlength="200" autocomplete="email" placeholder="you@example.com"><button type="submit">Email me a link</button></form>
+<form method="post" action="/api/manage"><input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="action" value="send_link"><input type="email" name="email" required maxlength="200" autocomplete="email" placeholder="you@example.com"><button type="submit">Email me a link</button></form>
 <p style="margin-top:16px">Every email also has a one-click unsubscribe link at the bottom.</p>`);
 }
 
-async function manageView(tok, p, msg) {
+async function manageView(tok, p, msg, csrf = '') {
   const key = KEY();
   let f;
   try { f = await following(p.e, key); } catch (e) { console.error('manage: following', e.message); return page('Manage your alerts', `<h1>Manage your alerts</h1><p>We couldn’t load your settings right now. Please try again in a few minutes.</p>`); }
   const rs = await rules(p.e);
   const t = String(tok).replace(/[^A-Za-z0-9._-]/g, '');
-  const hidden = a => `<input type="hidden" name="t" value="${t}"><input type="hidden" name="action" value="${a}">`;
+  const hidden = a => `<input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="t" value="${t}"><input type="hidden" name="action" value="${a}">`;
   const boxes = Object.entries(GOVS).map(([k, [name]]) => `<label><input type="checkbox" name="g" value="${k}"${f.govs.includes(k) && !f.unsubscribed ? ' checked' : ''}> ${esc(name)}</label>`).join('');
   const ruleList = rs.length ? `<h2>Alerts you set up</h2><ul class="r">${rs.map(r => `<li><span>${esc(describeRule(r))}${r.confirmed ? '' : ' <em>(not confirmed yet)</em>'}</span><form method="post" action="/api/manage">${hidden('remove_rule')}<input type="hidden" name="id" value="${Number(r.id)}"><button type="submit" class="plain">Turn off</button></form></li>`).join('')}</ul>` : '';
   return page('Manage your alerts', `<h1>Manage your BayCounty.me emails</h1><p>For ${esc(p.e)}</p>${msg && MSG[msg] ? `<p class="note">${esc(MSG[msg])}</p>` : ''}
@@ -115,10 +166,11 @@ module.exports = async (req, res) => {
   const html = (code, body) => { res.setHeader('Content-Type', 'text/html; charset=utf-8'); return res.status(code).send(body); };
   if (!KEY() || !process.env.ALERTS_SECRET) return html(503, page('Alerts unavailable', '<h1>Email alerts aren’t set up yet</h1><p>Please try again soon.</p>'));
   if (req.method === 'GET') {
+    const csrf = ensureCsrf(req, res);
     const raw = (req.query && (req.query.t || req.query['amp;t'])) || '';
     const p = readPrefsToken(raw);
-    if (!p) return html(200, linkForm(raw && raw !== 'none' ? 'That link isn’t valid any more.' : null));
-    return html(200, await manageView(raw, p, req.query.m));
+    if (!p) return html(200, linkForm(raw && raw !== 'none' ? 'That link isn’t valid any more.' : null, csrf));
+    return html(200, await manageView(raw, p, req.query.m, csrf));
   }
   if (req.method !== 'POST') return res.status(405).json({ok: false, error: 'Method not allowed'});
   const b = typeof req.body === 'string' ? Object.fromEntries(new URLSearchParams(req.body)) : req.body || {};
@@ -129,8 +181,14 @@ module.exports = async (req, res) => {
     return res.status(200).json({ok: true, unsubscribed: true});
   }
   if (!sameOrigin(req)) return html(403, page('Not allowed', '<h1>Not allowed</h1><p>Please use the form on BayCounty.me.</p>'));
+  if (!verifyCsrf(req, b.csrf)) return html(403, page('Not allowed', '<h1>Session check failed</h1><p>Please reload the page and try again.</p>'));
   const back = (t, m) => { res.setHeader('Location', `/alerts/manage?t=${enc(t)}&m=${m}`); return res.status(303).end(); };
   if (b.action === 'send_link') {
+    const rl = await rateLimit('manage_send_link_ip', sha256('ip|' + ipOf(req)).slice(0, 24), 3600, 10);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, rl.retryAfter || 60)));
+      return html(429, page('Too many requests', '<h1>Too many requests</h1><p>Please wait a while and try again.</p>'));
+    }
     const email = String(b.email || '').trim().toLowerCase().slice(0, 200);
     // Same answer whether or not the address is subscribed, so the form can't be used to probe addresses.
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && await claimConfirmSend('manage:' + email)) {
@@ -145,7 +203,7 @@ module.exports = async (req, res) => {
     return html(200, page('Check your email', `<h1>Check your email</h1><p>${esc(MSG.sent)}</p><a class="btn" href="/alerts">Back to alerts</a>`));
   }
   const p = readPrefsToken(b.t);
-  if (!p) return html(200, linkForm('That link isn’t valid any more.'));
+  if (!p) return html(200, linkForm('That link isn’t valid any more.', ensureCsrf(req, res)));
   try {
     if (b.action === 'save') {
       const g = [].concat(b.g || []).filter(x => GOVS[x]);
@@ -165,4 +223,6 @@ module.exports = async (req, res) => {
 module.exports.setGovs = setGovs;
 module.exports.unsubscribeAll = unsubscribeAll;
 module.exports.eraseSubscriber = eraseSubscriber;
+module.exports.makeCsrfToken = makeCsrfToken;
+module.exports.verifyCsrf = verifyCsrf;
 module.exports.config = {api: {bodyParser: {sizeLimit: '4.5mb'}}}; // the realtor console posts a PDF to email

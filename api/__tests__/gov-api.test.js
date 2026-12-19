@@ -270,7 +270,7 @@ test('staff alerts reach their own city, and everyone when countywide; general u
   assert.equal(require('../_emergency_run').govFilter(city), 'lh');
 });
 
-test('staff app: the site owner signs in with a code and sees every government; staff cannot', opts, async () => {
+test('staff app: 6-digit OTP sessions never grant global admin privilege; verified adminSession does', opts, async () => {
   const old = process.env.ADMIN_EMAILS;
   process.env.ADMIN_EMAILS = 'owner@flux.test';
   try {
@@ -284,17 +284,21 @@ test('staff app: the site owner signs in with a code and sees every government; 
     assert.match(ok.body.token, /^bcmg_/, 'the app gets its token in the answer');
     const authorization = 'Bearer ' + ok.body.token;
     const me = await call('me', {headers: {authorization}, caller: real});
-    assert.equal(me.body.admin, true);
-    assert.ok(me.body.workspaces.length >= 2 && me.body.workspaces.every(w => w.role === 'owner'));
-    const ov = await call('overview', {headers: {authorization}, caller: real});
+    assert.equal(me.body.admin, false, '6-digit OTP session must not grant global admin privilege');
+    assert.equal((await call('overview', {headers: {authorization}, caller: real})).status, 403);
+    assert.equal((await call('review-flags', {headers: {authorization}, caller: real})).status, 403);
+    assert.equal((await call('home', {query: {workspace: 'county'}, headers: {authorization}, caller: real})).status, 404);
+
+    // Verified admin session (from bcm_admin magic-link DB session) grants admin overview across all workspaces.
+    as = {email: 'owner@flux.test', via: 'admin', admin: true};
+    const adminMe = await call('me');
+    assert.equal(adminMe.body.admin, true);
+    assert.ok(adminMe.body.workspaces.length >= 2 && adminMe.body.workspaces.every(w => w.role === 'owner'));
+    const ov = await call('overview');
     assert.equal(ov.status, 200, JSON.stringify(ov.body));
     assert.ok(ov.body.workspaces.some(w => w.id === 'lh'));
     assert.equal(typeof ov.body.totals.open_flags, 'number');
-    const flags = await call('review-flags', {headers: {authorization}, caller: real});
-    assert.equal(flags.status, 200);
-    // A bearer token needs no X-BCM-Gov header (another site can't set it).
-    const home = await call('home', {query: {workspace: 'county'}, headers: {authorization}, caller: real});
-    assert.equal(home.status, 200);
+    assert.equal((await call('review-flags')).status, 200);
 
     as = who('manager@lh.test');
     assert.equal((await call('overview')).status, 403, 'a city owner only sees their own city');

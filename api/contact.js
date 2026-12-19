@@ -1,9 +1,8 @@
 // BayCounty.me contact form -> email via Resend.
 // Env: RESEND_FULL_KEY or RESEND_API_KEY (a key that can send from baycounty.me), CONTACT_TO (default hello@fluxlabs.net), CONTACT_FROM.
 const TOPICS = { correction: 'Correction', record: 'Record or tip', question: 'Question', other: 'Something else' };
-const {ipOf} = require('./_gate');
-const ALLOWED = /^https:\/\/((www\.)?baycounty\.me|[a-z0-9-]+\.vercel\.app)$/;
-const hits = new Map(); // best-effort per-instance rate limit
+const {ipOf, rateLimit, sha256} = require('./_gate');
+const {isAllowedOrigin} = require('./_alerts');
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
@@ -26,11 +25,14 @@ module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Method not allowed' });
   const origin = req.headers.origin || '';
-  if (origin && !ALLOWED.test(origin)) return res.status(403).json({ ok: false, error: 'Forbidden' });
+  if (origin && !isAllowedOrigin(origin, {allowLocal: false})) return res.status(403).json({ ok: false, error: 'Forbidden' });
 
-  const ip = ipOf(req);
-  const now = Date.now(), recent = (hits.get(ip) || []).filter(t => now - t < 3600e3);
-  if (recent.length >= 5) return res.status(429).json({ ok: false, error: 'Too many messages from this connection. Please try again later or email hello@fluxlabs.net.' });
+  const ip = ipOf(req), now = Date.now();
+  const rl = await rateLimit('contact_ip', sha256('ip|' + ip).slice(0, 24), 3600, 5);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(Math.max(1, rl.retryAfter || 60)));
+    return res.status(429).json({ ok: false, error: 'Too many messages from this connection. Please try again later or email hello@fluxlabs.net.' });
+  }
 
   let b = req.body;
   if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = {}; } }
@@ -58,9 +60,9 @@ module.exports = async (req, res) => {
       subject: `[BayCounty.me] ${topic}${page ? ' · ' + page.replace(/^https?:\/\/[^/]+/, '') : ''}`,
       html, text,
     }),
+    signal: AbortSignal.timeout(8000),
   });
   if (!r.ok) { console.error('resend', r.status, await r.text()); return res.status(502).json({ ok: false, error: 'Your message couldn’t be sent just now. Please try again or email hello@fluxlabs.net.' }); }
-  recent.push(now); hits.set(ip, recent);
   return res.status(200).json({ ok: true });
 };
 module.exports.contactEmail = contactEmail;

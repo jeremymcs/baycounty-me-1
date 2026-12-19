@@ -2,21 +2,19 @@
 //   POST /api/app-usage {platform: 'ios'|'android', version, new, month, week, opens, screens: {name: count}}
 // The apps send this at most once a day, and not at all when the resident turns "Share anonymous usage counts" off.
 // Only daily totals are kept (api/_app_usage.js): no device id, account, address or IP address is stored.
-const {ipOf} = require('./_gate');
+const {ipOf, rateLimit, sha256} = require('./_gate');
 const db = require('./_db');
 const U = require('./_app_usage');
-
-// A light per-instance limit so one address can't flood the counts. The address is only held in memory for an hour.
-const hits = new Map();
 
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ok: false, error: 'Use POST.'});
-  const ip = ipOf(req), now = Date.now();
-  const recent = (hits.get(ip) || []).filter(t => now - t < 3600e3);
-  if (recent.length >= 30) return res.status(429).json({ok: false, error: 'Too many check-ins. Try again later.'});
-  recent.push(now); hits.set(ip, recent);
-  if (hits.size > 5000) for (const [k, v] of hits) if (!v.some(t => now - t < 3600e3)) hits.delete(k);
+  const ip = ipOf(req);
+  const rl = await rateLimit('app_usage_ip', sha256('ip|' + ip).slice(0, 24), 3600, 30);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(Math.max(1, rl.retryAfter || 60)));
+    return res.status(429).json({ok: false, error: 'Too many check-ins. Try again later.'});
+  }
   let b = req.body; if (typeof b === 'string') { try { b = JSON.parse(b); } catch (e) { b = null; } }
   const p = U.parse(b);
   if (!p) return res.status(400).json({ok: false, error: 'platform must be ios or android.'});

@@ -5,10 +5,11 @@
 //   GET /api/refresh-kick with Authorization: Bearer CRON_SECRET
 const {FROM, resend} = require('./_alerts');
 const {dispatch} = require('./_github');
+const {isCronAuthorized} = require('./_gate');
 const ui = require('./_email_ui');
 
 module.exports = async (req, res) => {
-  if ((req.headers.authorization || '') !== `Bearer ${process.env.CRON_SECRET}` || !process.env.CRON_SECRET) return res.status(401).json({ok: false});
+  if (!isCronAuthorized(req)) return res.status(401).json({ok: false});
   try {
     await dispatch('refresh-meetings.yml');
     return res.status(200).json({ok: true, started: 'refresh-meetings.yml'});
@@ -21,6 +22,6 @@ module.exports = async (req, res) => {
       text: `The site's morning refresh could not be started from Vercel: ${why}.\n\nGitHub's own schedule will still run it, but often hours late. If the token expired, make a new fine-grained token (resource owner flux-labs-net, repository baycounty-me, Actions: read and write) and save it in Vercel as GITHUB_DISPATCH_TOKEN.`,
       body: ui.p(`The site’s morning refresh could not be started from Vercel: ${ui.esc(why)}.`) +
         ui.p('GitHub’s own schedule will still run it, but often hours late. If the token expired, make a new fine-grained GitHub token (resource owner flux-labs-net, repository baycounty-me, Actions: read and write) and save it in Vercel as GITHUB_DISPATCH_TOKEN.', {size: 14, lh: 21})})}, key).catch(() => {});
-    return res.status(e.status || 502).json({ok: false, error: why});
+    return res.status(e.status || 502).json({ok: false, error: 'Could not start the morning refresh.'});
   }
 };

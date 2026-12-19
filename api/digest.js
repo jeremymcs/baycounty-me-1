@@ -27,7 +27,7 @@ function reviewEmail(kind, {why, done = []} = {}) {
 }
 
 module.exports = async (req, res) => {
-  if ((req.headers.authorization || '') !== `Bearer ${process.env.CRON_SECRET}` || !process.env.CRON_SECRET) return res.status(401).json({ok: false});
+  if (!require('./_gate').isCronAuthorized(req)) return res.status(401).json({ok: false});
   const key = process.env.RESEND_FULL_KEY;
   if (!key) return res.status(500).json({ok: false, error: 'RESEND_FULL_KEY missing'});
   const reviewer = process.env.DIGEST_REVIEWER || 'hello@fluxlabs.net';
@@ -43,7 +43,7 @@ module.exports = async (req, res) => {
     const why = e.name === 'AbortError' ? 'timed out after 15 seconds' : e.message;
     console.error('digest: could not load digest.json', why);
     await resend('/emails', 'POST', {from: FROM, to: [reviewer], ...reviewEmail('nodata', {why})}, key).catch(() => {});
-    return res.status(502).json({ok: false, error: 'digest.json unavailable', detail: why});
+    return res.status(502).json({ok: false, error: 'digest.json unavailable'});
   }
   const now = Date.now(), autosend = process.env.DIGEST_AUTOSEND === '1';
   const done = [];

@@ -186,6 +186,7 @@ function createHandler(deps) {
       return res.status(200).json(out);
     } catch (e) {
       const status = e.status || 500;
+      if (status === 429) res.setHeader('Retry-After', String(Math.max(1, Number(e.retryAfter) || 60)));
       if (status >= 500) console.error('gov', action, e);
       return res.status(status).json({error: status >= 500 && !e.status ? 'Something went wrong. Try again.' : e.message});
     }

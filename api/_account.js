@@ -25,13 +25,13 @@
 // Authorization: Bearer <token> instead. Sessions are stored as hashes, so signing out ends them everywhere.
 const crypto = require('crypto');
 const {q, hasDb} = require('./_db');
-const {derive, ipOf} = require('./_gate');
+const {derive, ipOf, rateLimit, sha256} = require('./_gate');
 const {FROM, resend, sameOrigin, makeToken: alertToken} = require('./_alerts');
 const N = require('./_nearby');
 
 const SITE = 'https://baycounty.me';
 const COOKIE = 'bcm_user', FLAG = 'bcm_in';
-const SESSION_DAYS = {web: 60, ios: 365, android: 365};
+const SESSION_DAYS = {web: 30, ios: 90, android: 90};
 const CODE_MIN = 15, CODE_TRIES = 5;
 const EM = require('./_emergency');
 const PUSH_TOPICS = EM.ALERT_TYPES.filter(t => t.channels.includes('push')).map(t => t.key);
@@ -44,7 +44,9 @@ const b64 = s => Buffer.from(s).toString('base64url');
 const sign = s => crypto.createHmac('sha256', derive('bcm-account-v1')).update(s).digest('base64url');
 function makeToken(obj) { const body = b64(JSON.stringify(obj)); return body + '.' + sign(body); }
 function readToken(tok) {
-  const [body, sig] = String(tok || '').split('.');
+  const parts = String(tok || '').split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
   if (!body || !sig || !process.env.ALERTS_SECRET) return null;
   const want = sign(body);
   if (want.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig))) return null;
@@ -53,10 +55,22 @@ function readToken(tok) {
 const hashCode = (email, code) => crypto.createHmac('sha256', derive('bcm-account-code-v1')).update(`${email}|${code}`).digest('hex');
 const hashSession = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 const newCode = () => String(crypto.randomInt(0, 1e6)).padStart(6, '0');
-// The "change or stop these emails" link in every account email. It doesn't expire; it only reaches the email settings.
-const manageUrl = userId => `${SITE}/api/account?action=emails&t=${encodeURIComponent(makeToken({kind: 'emails', u: userId}))}`;
+// The "change or stop these emails" link in every account email, bound to per-user token_epoch for revocation.
+const manageUrl = (userId, epoch = 1) => `${SITE}/api/account?action=emails&t=${encodeURIComponent(makeToken({kind: 'emails', u: userId, ep: Number(epoch) || 1}))}`;
 
-const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+function cookies(req) {
+  const raw = String((req && req.headers && req.headers.cookie) || '');
+  const out = {};
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (!k) continue;
+    try { out[k] = decodeURIComponent(v); } catch (e) { out[k] = v; }
+  }
+  return out;
+}
 // bcm_in is readable by page scripts so the header can say "My home" without asking the server; it holds no secret.
 function sessionCookies(token, days = SESSION_DAYS.web) {
   const age = token ? days * 86400 : 0;
@@ -87,12 +101,20 @@ function cleanPrefs(b, cur = {}) {
 const PREF_COLS = ['weekly_email', 'alert_email', 'push_topics', 'radius_mi', 'topics', 'alert_areas', 'quiet_hours'];
 const HOME_COLS = ['label', 'address', 'city', 'zip', 'parcel_id', 'lat', 'lon', 'gov_id', 'zone', 'updated_at'];
 async function session(req) {
-  const auth = String(req.headers.authorization || '');
+  const auth = String((req.headers || {}).authorization || '');
   const bearer = /^Bearer\s+([A-Za-z0-9_-]{30,100})$/.exec(auth);
   const tok = bearer ? bearer[1] : cookies(req)[COOKIE];
   if (!tok || !/^[A-Za-z0-9_-]{30,100}$/.test(tok)) return null;
-  const [r] = await q(`update account.sessions s set last_seen = now() from account.users u
-      where s.token_hash = $1 and s.expires_at > now() and u.id = s.user_id and u.status = 'active' returning u.*, s.client, s.token_hash`, [hashSession(tok)]);
+  const [r] = await q(`update account.sessions s
+      set last_seen = now(),
+          expires_at = case
+            when s.client in ('ios', 'android') and s.last_seen < now() - interval '7 days'
+            then now() + make_interval(days => $2)
+            else s.expires_at
+          end
+      from account.users u
+      where s.token_hash = $1 and s.expires_at > now() and u.id = s.user_id and u.status = 'active'
+      returning u.*, s.client, s.token_hash`, [hashSession(tok), SESSION_DAYS.ios]);
   return r ? {...r, via: bearer ? 'bearer' : 'cookie'} : null;
 }
 async function startSession(userId, client) {
@@ -124,9 +146,10 @@ async function sendWelcome(u) {
     const [claimed] = await q(`insert into account.sends (user_id, kind, dedupe_key) values ($1, 'welcome', 'welcome') on conflict do nothing returning id`, [u.id]);
     if (!claimed || !key()) return false;
     const weekly = `${SITE}/api/confirm?t=${alertToken(u.email, ['week'])}`;
-    const m = require('./_emails').accountWelcomeEmail({weekly, manage: manageUrl(u.id), name: u.first_name});
+    const manage = manageUrl(u.id, u.token_epoch);
+    const m = require('./_emails').accountWelcomeEmail({weekly, manage, name: u.first_name});
     const s = await resend('/emails', 'POST', {from: FROM, to: [u.email], subject: m.subject, html: m.html, text: m.text,
-      headers: {'List-Unsubscribe': `<${manageUrl(u.id)}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'}}, key());
+      headers: {'List-Unsubscribe': `<${manage}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'}}, key());
     if (!s.ok) { console.error('account welcome', s.status); return false; }
     await q('update account.sends set resend_id = $2 where id = $1', [claimed.id, s.body && s.body.id]);
     return true;
@@ -192,9 +215,20 @@ function emailsPage(tok, u, p, msg) {
 }
 
 /* ---------- handler ---------- */
-const hits = new Map();
-function limit(k, n, ms) { const now = Date.now(); const r = (hits.get(k) || []).filter(t => now - t < ms); r.push(now); hits.set(k, r); if (hits.size > 5000) hits.clear(); return r.length > n; }
-const body = req => (typeof req.body === 'string' ? (() => { try { return JSON.parse(req.body || '{}'); } catch (e) { return Object.fromEntries(new URLSearchParams(req.body)); } })() : req.body || {});
+const formBody = req => (typeof req.body === 'string' ? Object.fromEntries(new URLSearchParams(req.body)) : req.body || {});
+function jsonBody(req) {
+  if (typeof req.body === 'string') {
+    const ct = String((req.headers || {})['content-type'] || '').toLowerCase();
+    if (!ct.includes('application/json')) throw bad('Content-Type must be application/json.', 415);
+    try { return JSON.parse(req.body || '{}'); }
+    catch (e) { throw bad('The request body isn’t valid JSON.', 400); }
+  }
+  return req.body || {};
+}
+async function checkLimit(bucket, subject, windowS, max) {
+  const rl = await rateLimit(bucket, sha256(`${bucket}|${subject}`).slice(0, 24), windowS, max, q);
+  if (!rl.allowed) throw Object.assign(bad('Too many tries. Wait a few minutes and try again.', 429), {retryAfter: rl.retryAfter});
+}
 
 async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -204,13 +238,14 @@ async function handler(req, res) {
   if (!process.env.ALERTS_SECRET || !hasDb()) return res.status(503).json({error: 'Accounts aren’t set up on this deployment yet.'});
   try {
     if (action === 'start' && req.method === 'POST') {
-      const b = body(req);
+      const b = jsonBody(req);
       if (!b.client || b.client === 'web') { if (!sameOrigin(req)) throw bad('Sign in from baycounty.me.', 403); }
-      if (limit('ip:' + ipOf(req), 8, 600e3)) throw bad('Too many tries. Wait a few minutes and try again.', 429);
+      await checkLimit('account_start_ip', ipOf(req), 600, 8);
       const email = String(b.email || '').trim().toLowerCase();
       if (!EMAIL.test(email)) throw bad('Enter a valid email address.');
+      const emailRl = await rateLimit('account_start_email', sha256('email|' + email).slice(0, 24), 600, 3, q);
       const [{n}] = await q(`select count(*)::int as n from account.codes where email = $1 and created_at > now() - interval '10 minutes'`, [email]);
-      if (n < 3) {
+      if (emailRl.allowed && n < 3) {
         const code = newCode(), nonce = crypto.randomBytes(9).toString('base64url');
         await q(`insert into account.codes (email, code_hash, nonce, expires_at) values ($1, $2, $3, now() + make_interval(mins => $4))`, [email, hashCode(email, code), nonce, CODE_MIN]);
         const next = nextOf(b.next);
@@ -222,10 +257,10 @@ async function handler(req, res) {
       return res.status(200).json({ok: true, message: `We sent a 6-digit code to ${email}. It works for ${CODE_MIN} minutes.`});
     }
     if (action === 'verify' && req.method === 'POST') {
-      const b = body(req);
+      const b = jsonBody(req);
       const client = ['ios', 'android'].includes(b.client) ? b.client : 'web';
       if (client === 'web' && !sameOrigin(req)) throw bad('Sign in from baycounty.me.', 403);
-      if (limit('v:' + ipOf(req), 20, 600e3)) throw bad('Too many tries. Wait a few minutes and try again.', 429);
+      await checkLimit('account_verify_ip', ipOf(req), 600, 20);
       const email = String(b.email || '').trim().toLowerCase(), code = String(b.code || '').replace(/\D/g, '');
       if (!EMAIL.test(email) || code.length !== 6) throw bad('Enter the 6-digit code from the email.');
       const [c] = await q(`update account.codes set attempts = attempts + 1 where id = (select id from account.codes where email = $1 and used_at is null and expires_at > now()
@@ -246,7 +281,8 @@ async function handler(req, res) {
       return html(200, linkPage(!!(t && t.kind === 'link'), t && t.e, String(req.query.t || '').replace(/[^A-Za-z0-9._-]/g, ''), t && t.r));
     }
     if (action === 'link' && req.method === 'POST') {
-      const t = readToken(body(req).t);
+      if (!sameOrigin(req)) return html(403, page('Not allowed', '<h1>Not allowed</h1><p>Please use the sign-in button on BayCounty.me.</p>'));
+      const t = readToken(formBody(req).t);
       const next = nextOf(t && t.r);
       const fail = () => { res.setHeader('Location', next + '?signin=expired'); return res.status(303).end(); };
       if (!t || t.kind !== 'link') return fail();
@@ -259,9 +295,10 @@ async function handler(req, res) {
     }
     if (action === 'emails') {
       // From the footer of an account email: signed token, no sign-in. One-click unsubscribe (RFC 8058) stops both kinds.
-      const b = req.method === 'POST' ? body(req) : {};
+      const b = req.method === 'POST' ? formBody(req) : {};
       const t = readToken(req.query.t || b.t);
-      const u = t && t.kind === 'emails' ? (await q('select * from account.users where id = $1', [t.u]))[0] : null;
+      const rawUser = t && t.kind === 'emails' ? (await q('select * from account.users where id = $1', [t.u]))[0] : null;
+      const u = rawUser && (rawUser.token_epoch == null || Number(t.ep) === Number(rawUser.token_epoch)) ? rawUser : null;
       if (req.method === 'POST' && b['List-Unsubscribe'] === 'One-Click') {
         if (!u) return res.status(400).json({ok: false});
         await q(`update account.prefs set weekly_email = false, alert_email = '{}', updated_at = now() where user_id = $1`, [u.id]);
@@ -277,10 +314,15 @@ async function handler(req, res) {
       return html(200, emailsPage(String(req.query.t || b.t || '').replace(/[^A-Za-z0-9._-]/g, ''), u, p, msg));
     }
     if (action === 'logout') {
+      if (req.method !== 'POST') throw bad('Use POST.', 405);
       const u = await session(req);
+      if (u && u.via === 'cookie' && (req.headers['x-bcm-account'] !== '1' || !sameOrigin(req))) {
+        throw bad('That request didn’t come from BayCounty.me.', 403);
+      }
+      const b = jsonBody(req);
       if (u) await q('delete from account.sessions where token_hash = $1', [u.token_hash]);
       // Alerts need a signed-in phone, so signing out turns this phone's alerts off.
-      const token = String(body(req).token || '').trim();
+      const token = String(b.token || '').trim();
       if (u && token) await q('delete from push.devices where token = $1 and user_id = $2', [token, u.id]);
       setSession(res, '', 0);
       return res.status(200).json({ok: true});
@@ -297,13 +339,13 @@ async function handler(req, res) {
     }
     if (req.method !== 'POST') throw bad('Use POST.', 405);
     if (u.via === 'cookie' && (req.headers['x-bcm-account'] !== '1' || !sameOrigin(req))) throw bad('That request didn’t come from BayCounty.me.', 403);
-    const b = body(req);
+    const b = jsonBody(req);
     if (action === 'profile') {
       await q('update account.users set first_name = $2 where id = $1', [u.id, text(b.first_name, 60)]);
       return res.status(200).json(await me({...u, first_name: text(b.first_name, 60)}));
     }
     if (action === 'home') {
-      if (limit('h:' + u.id, 20, 3600e3)) throw bad('Too many changes. Try again in a while.', 429);
+      await checkLimit('account_home_user', String(u.id), 3600, 20);
       const hasPt = b.lat != null && b.lon != null && b.lat !== '' && b.lon !== '';
       if (!hasPt && !text(b.address, 160)) throw bad('Type your street address, like 825 Ohio Ave.');
       const loc = await N.resolve(hasPt ? {lat: Number(b.lat), lon: Number(b.lon), label: text(b.address, 160), parcel: text(b.parcel_id, 30)} : {address: text(b.address, 160)});
@@ -329,7 +371,7 @@ async function handler(req, res) {
     }
     if (action === 'test_push') {
       // A test notification to this account's own phones only, so a person can check alerts reach them.
-      if (limit('tp:' + u.id, 5, 3600e3)) throw bad('That’s enough tests for now. Try again in an hour.', 429);
+      await checkLimit('account_test_push_user', String(u.id), 3600, 5);
       const P = require('./_push');
       const devices = await q('select token, platform from push.devices where user_id = $1 and disabled_at is null', [u.id]);
       if (!devices.length) throw bad('No phones are signed in yet. Sign in to the BayCounty.me app and turn on alerts in My home settings.');
@@ -376,6 +418,7 @@ async function handler(req, res) {
     }
     throw bad('Unknown action.', 404);
   } catch (e) {
+    if (e.status === 429) res.setHeader('Retry-After', String(Math.max(1, Number(e.retryAfter) || 60)));
     if (!e.expose) console.error('account', action, e);
     return res.status(e.status || 500).json({error: e.expose ? e.message : 'Something went wrong. Please try again.'});
   }
@@ -388,16 +431,25 @@ async function weeklyRun(req, {only = null, now = new Date(), dry = false, budge
   const t0 = Date.now();
   if (!hasDb()) return {skipped: 'no database'};
   const week = N.localDay(now);
-  const rows = await q(`select u.id, u.email, u.first_name, h.*, p.radius_mi, p.topics from account.users u join account.homes h on h.user_id = u.id join account.prefs p on p.user_id = u.id
-      where u.status = 'active' and ${only ? 'u.email = $1' : `p.weekly_email and not exists (select 1 from account.sends s where s.user_id = u.id and s.kind = 'weekly' and s.dedupe_key = $1)`}
-      order by u.created_at limit 2000`, [only || week]);
+  let rows;
+  try {
+    rows = await q(`select u.id, u.email, u.first_name, u.token_epoch, h.*, p.radius_mi, p.topics from account.users u join account.homes h on h.user_id = u.id join account.prefs p on p.user_id = u.id
+        where u.status = 'active' and ${only ? 'u.email = $1' : `p.weekly_email and not exists (select 1 from account.sends s where s.user_id = u.id and s.kind = 'weekly' and s.dedupe_key = $1)`}
+        order by u.created_at limit 2000`, [only || week]);
+  } catch (e) {
+    if (e.code !== '42703') throw e;
+    rows = await q(`select u.id, u.email, u.first_name, h.*, p.radius_mi, p.topics from account.users u join account.homes h on h.user_id = u.id join account.prefs p on p.user_id = u.id
+        where u.status = 'active' and ${only ? 'u.email = $1' : `p.weekly_email and not exists (select 1 from account.sends s where s.user_id = u.id and s.kind = 'weekly' and s.dedupe_key = $1)`}
+        order by u.created_at limit 2000`, [only || week]);
+  }
   const out = {week, accounts: rows.length, sent: 0, empty: 0, failed: 0, left: 0};
   for (const [i, r] of rows.entries()) {
     // Stop before the function's time limit; the second Monday run (an hour later) picks up whoever is left.
     if (Date.now() - t0 > budgetMs) { out.left = rows.length - i; break; }
     try {
       const f = await homeFeed(req, r, r);
-      const m = require('./_emails').homeWeeklyEmail(f, {home: r, name: r.first_name, manage: manageUrl(r.id)});
+      const manage = manageUrl(r.id, r.token_epoch);
+      const m = require('./_emails').homeWeeklyEmail(f, {home: r, name: r.first_name, manage});
       if (!m) { out.empty++; continue; }
       if (dry) { out.sent++; continue; }
       if (!only) {
@@ -405,7 +457,7 @@ async function weeklyRun(req, {only = null, now = new Date(), dry = false, budge
         if (!claimed.length) continue;
       }
       const s = await resend('/emails', 'POST', {from: FROM, to: [r.email], subject: m.subject, html: m.html, text: m.text,
-        headers: {'List-Unsubscribe': `<${manageUrl(r.id)}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'}}, key());
+        headers: {'List-Unsubscribe': `<${manage}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'}}, key());
       if (s.ok) { out.sent++; if (!only) await q(`update account.sends set resend_id = $3 where user_id = $1 and kind = 'weekly' and dedupe_key = $2`, [r.id, week, s.body && s.body.id]); }
       else out.failed++;
     } catch (e) { out.failed++; console.error('account weekly', e.message); }
@@ -417,9 +469,17 @@ async function weeklyRun(req, {only = null, now = new Date(), dry = false, budge
 // and whose areas or saved home it reaches (E.reaches). Accounts with no home get it when they follow its area.
 async function emailNotice(place, n, topic) {
   if (!hasDb() || !ALERT_EMAIL.includes(topic)) return {sent: 0, people: 0};
-  const rows = await q(`select u.id, u.email, h.address, h.zone, h.gov_id, h.label, p.alert_areas from account.users u join account.prefs p on p.user_id = u.id
-      left join account.homes h on h.user_id = u.id
-      where u.status = 'active' and coalesce(h.place_id, u.place_id, 'fl-bay') = $1 and p.alert_email && $2::text[]`, [place, EM.topicsFor(topic)]);
+  let rows;
+  try {
+    rows = await q(`select u.id, u.email, u.token_epoch, h.address, h.zone, h.gov_id, h.label, p.alert_areas from account.users u join account.prefs p on p.user_id = u.id
+        left join account.homes h on h.user_id = u.id
+        where u.status = 'active' and coalesce(h.place_id, u.place_id, 'fl-bay') = $1 and p.alert_email && $2::text[]`, [place, EM.topicsFor(topic)]);
+  } catch (e) {
+    if (e.code !== '42703') throw e;
+    rows = await q(`select u.id, u.email, h.address, h.zone, h.gov_id, h.label, p.alert_areas from account.users u join account.prefs p on p.user_id = u.id
+        left join account.homes h on h.user_id = u.id
+        where u.status = 'active' and coalesce(h.place_id, u.place_id, 'fl-bay') = $1 and p.alert_email && $2::text[]`, [place, EM.topicsFor(topic)]);
+  }
   let sent = 0, people = 0;
   for (const r of rows) {
     const home = r.address ? {gov_id: r.gov_id, zone: r.zone} : null;
@@ -431,9 +491,10 @@ async function emailNotice(place, n, topic) {
     // (e.g. "All of Bay County") says which city it is for instead (a Callaway outage reached a Lynn Haven home, 2026-12-03).
     const home2 = home ? {...r, affected: EM.reaches({...n, status: 'active'}, {home}), home_area: EM.AREAS[r.gov_id] || null, notice_area: EM.AREAS[n.gov_id] || null,
       follows_all: (r.alert_areas || []).includes('all')} : null;
-    const m = require('./_emails').homeAlertEmail({...n, topic}, {home: home2, manage: manageUrl(r.id)});
+    const manage = manageUrl(r.id, r.token_epoch);
+    const m = require('./_emails').homeAlertEmail({...n, topic}, {home: home2, manage});
     const s = await resend('/emails', 'POST', {from: FROM, to: [r.email], subject: m.subject, html: m.html, text: m.text,
-      headers: {'List-Unsubscribe': `<${manageUrl(r.id)}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'}}, key()).catch(() => ({ok: false}));
+      headers: {'List-Unsubscribe': `<${manage}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'}}, key()).catch(() => ({ok: false}));
     if (s.ok) sent++;
   }
   return {sent, people};

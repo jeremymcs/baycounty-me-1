@@ -92,18 +92,38 @@ async function received(emailId: string | undefined) {
   if (!fetched.has(emailId)) { try { fetched.set(emailId, await resend(`/emails/receiving/${emailId}`)); } catch (_) { fetched.set(emailId, {}); } }
   return fetched.get(emailId);
 }
-const headerOf = (e: any, name: string) => Object.entries(e?.headers ?? {}).filter(([k]) => k.toLowerCase() === name)
-  .map(([, v]) => (Array.isArray(v) ? v.join("; ") : String(v))).join("; ");
+const TRUSTED_AUTHSERV = (Deno.env.get("TRUSTED_AUTHSERV_IDS") ?? "amazonses.com,resend.com,mx.resend.com,inbound.resend.com,baycounty.me")
+  .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
 
-// The receiving server's Authentication-Results header for this email ("" when Resend doesn't give one).
+function firstHeaderOf(e: any, name: string) {
+  for (const [k, v] of Object.entries(e?.headers ?? {})) {
+    if (k.toLowerCase() !== name) continue;
+    return Array.isArray(v) ? String(v[0] ?? "") : String(v ?? "");
+  }
+  return "";
+}
+
+// The receiving server's outermost Authentication-Results header for this email ("" when Resend doesn't give one).
 async function authResults(emailId: string | undefined) {
-  return headerOf(await received(emailId), "authentication-results");
+  return firstHeaderOf(await received(emailId), "authentication-results");
 }
 const isoOrNull = (v: unknown) => { const t = v ? new Date(String(v)) : null; return t && !isNaN(+t) ? t.toISOString() : null; };
 
+function isTrustedAuthserv(authservId: string) {
+  const id = authservId.trim().toLowerCase().replace(/\.$/, "");
+  if (!id) return false;
+  return TRUSTED_AUTHSERV.some((t) => id === t || id.endsWith("." + t));
+}
+
 function authenticated(auth: string, sender: string) {
-  const a = auth.toLowerCase(), dom = sender.split("@")[1] ?? "";
-  if (!a || !dom) return false;
+  const raw = String(auth ?? "").trim();
+  const dom = (sender.split("@")[1] ?? "").toLowerCase();
+  if (!raw || !dom) return false;
+  const semi = raw.indexOf(";");
+  if (semi <= 0) return false;
+  const authservPart = raw.slice(0, semi).trim().split(/\s+/)[0] ?? "";
+  if (!isTrustedAuthserv(authservPart)) return false;
+  const a = raw.slice(semi + 1).toLowerCase();
   if (/\bdmarc=pass\b/.test(a)) return true;
   const aligned = (d: string) => d === dom || d.endsWith("." + dom) || dom.endsWith("." + d);
   const dkim = [...a.matchAll(/dkim=pass[^;]*?header\.(?:d|i)=@?([a-z0-9.-]+)/g)].some((m) => aligned(m[1]));
@@ -113,6 +133,7 @@ function authenticated(auth: string, sender: string) {
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+  if (!WEBHOOK_SECRET.trim()) return json({ error: "webhook secret not configured" }, 500);
   const body = await req.text();
 
   let event: any;

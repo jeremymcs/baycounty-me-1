@@ -5,6 +5,7 @@
 // government, downloads files). If anything here fails, the 30-minute check still catches the email.
 // Env: RESEND_WEBHOOK_SECRET (the webhook's signing secret, whsec_...), GITHUB_DISPATCH_TOKEN.
 const crypto = require('crypto');
+const db = require('./_db');
 const {runNow} = require('./_agendas');
 
 const INBOX = String(process.env.AGENDA_INBOX || 'ingest@baycounty.me').toLowerCase();
@@ -60,13 +61,26 @@ async function handler(req, res) {
     }
   }
   if (!forInbox(data)) return res.status(200).json({ok: true, ignored: 'other address'});
+  const svixId = String((req.headers || {})['svix-id'] || '').trim();
+  if (svixId && db.hasDb()) {
+    try {
+      const claimed = await db.q(
+        `insert into apiadmin.webhook_events (provider, event_id, email_id) values ($1, $2, $3)
+         on conflict (provider, event_id) do nothing returning event_id`,
+        ['resend', svixId, String(data.email_id)],
+      );
+      if (!claimed.length) return res.status(200).json({ok: true, duplicate: true, event_id: svixId});
+    } catch (e) {
+      if (e && e.code !== '42P01') console.error('agenda-inbound dedupe', e.message);
+    }
+  }
   try {
     await runNow('inbox', '', data.email_id);
     return res.status(200).json({ok: true, started: data.email_id});
   } catch (e) {
     // 200 anyway: Resend would only retry into the same error, and the scheduled inbox check picks the email up.
     console.error('agenda-inbound dispatch', e.message);
-    return res.status(200).json({ok: true, started: false, note: e.message});
+    return res.status(200).json({ok: true, started: false});
   }
 }
 

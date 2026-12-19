@@ -32,6 +32,7 @@ const {confirmReport} = require('./_records_report');
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), {status});
 const MAX_INLINE = 3 * 1024 * 1024;
+const MAX_STORAGE_BYTES = 15 * 1024 * 1024;
 
 const KINDS = {
   checkbook: {label: 'Checkbook (every payment)', shape: 'disbursements', every: 'month',
@@ -232,7 +233,7 @@ async function feedAgree(deps, ws, b, who) {
 /* ---------- staff actions ---------- */
 function parseId(v) {
   const m = String(v || '').match(/^([fc])(\d{1,12})$/);
-  if (!m) throw bad('Choose a file.');
+  if (!m || Number(m[2]) < 1) throw bad('Choose a file.');
   return {type: m[1], id: Number(m[2])};
 }
 
@@ -245,6 +246,7 @@ async function readBuffer(deps, ws, b) {
   } else if (path) {
     if (!path.startsWith(ws.id + '/') || path.includes('..')) throw bad('That file path isn’t in this workspace.');
     buffer = await deps.storage.get(path);
+    if (buffer.length > MAX_STORAGE_BYTES) throw bad('That file is too big to process (15 MB max).', 413);
   } else throw bad('Choose a file to send.');
   if (!buffer.length) throw bad('The file is empty.');
   return {buffer, path, filename};
@@ -319,11 +321,11 @@ async function q_dupes(q, ws, rows) {
 async function confirm(deps, ws, b, who) {
   const {type, id} = parseId(b.id);
   const {q} = deps;
-  const [done] = await q('select file_id from gov.verifications where file_id = $1', [type + id]);
-  if (done) throw bad('This file was already confirmed and checked.', 409);
   if (type === 'f') {
     const [u] = await q('select id, status, shape from finance.uploads where id = $1 and workspace_id = $2', [id, ws.id]);
     if (!u || !SHAPE_KIND[u.shape]) throw bad('File not found.', 404);
+    const [done] = await q('select file_id from gov.verifications where file_id = $1 and workspace_id = $2', [type + id, ws.id]);
+    if (done) throw bad('This file was already confirmed and checked.', 409);
     if (u.status === 'held') throw bad('This file doesn’t add up to its own printed total, so it can’t be taken in. Send a corrected file.');
     if (u.status === 'preview') {
       const r = await deps.ingest(deps, ws.id, {upload_id: id, commit: true, shape: u.shape, printed_total: b.printed_total, as_of: b.as_of, fiscal_year: b.fiscal_year, mapping: b.mapping},
@@ -337,6 +339,8 @@ async function confirm(deps, ws, b, who) {
   } else {
     const [s] = await q('select id, kind, status, row_count from gov.submissions where id = $1 and workspace_id = $2', [id, ws.id]);
     if (!s) throw bad('File not found.', 404);
+    const [done] = await q('select file_id from gov.verifications where file_id = $1 and workspace_id = $2', [type + id, ws.id]);
+    if (done) throw bad('This file was already confirmed and checked.', 409);
     if (s.status === 'withdrawn') throw bad('This file was withdrawn. Send it again.');
     if (s.status !== 'preview') throw bad('This file was already confirmed.', 409);
     if (!s.row_count) throw bad('There’s nothing new in this file.');

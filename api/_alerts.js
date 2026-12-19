@@ -72,11 +72,24 @@ const button = (href, label) => ui.button(href, label);
 
 // Sign-up forms must be posted from this site. Requires an Origin header from an allowed origin, or (for browsers
 // that leave Origin off) a Referer on an allowed origin. A request with neither is refused.
-const ALLOWED_ORIGIN = /^https:\/\/((www\.)?baycounty\.me|[a-z0-9-]+\.vercel\.app)$/;
+function allowedOrigins({allowLocal = false} = {}) {
+  const list = new Set(['https://baycounty.me', 'https://www.baycounty.me']);
+  const vu = String(process.env.VERCEL_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (vu && /^[a-z0-9.-]+$/i.test(vu)) list.add(`https://${vu}`);
+  return {list, allowLocal: allowLocal && process.env.VERCEL_ENV !== 'production'};
+}
+function isAllowedOrigin(origin, opts = {}) {
+  const raw = String(origin || '').trim();
+  if (!raw) return false;
+  const {list, allowLocal} = allowedOrigins(opts);
+  if (list.has(raw)) return true;
+  if (allowLocal && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(raw)) return true;
+  return false;
+}
 function sameOrigin(req) {
-  const h = req.headers || {};
-  if (h.origin) return ALLOWED_ORIGIN.test(String(h.origin));
-  try { return !!h.referer && ALLOWED_ORIGIN.test(new URL(String(h.referer)).origin); } catch (e) { return false; }
+  const h = (req && req.headers) || {};
+  if (h.origin) return isAllowedOrigin(String(h.origin), {allowLocal: false});
+  try { return !!h.referer && isAllowedOrigin(new URL(String(h.referer)).origin, {allowLocal: false}); } catch (e) { return false; }
 }
 
 // Per-address cooldown for confirmation emails: at most one per address every 10 minutes.
@@ -139,5 +152,5 @@ function page(title, body) {
 }
 
 module.exports = {GOVS, WEEKLY, LISTS, ALL_SEGMENT, FROM, SITE, makeToken, readToken, resend, finishEmail, htmlToText, esc, emailShell, button,
-  sameOrigin, claimConfirmSend, emailHash, prefsToken, readPrefsToken, prefsUrl, COOLDOWN_MIN,
+  allowedOrigins, isAllowedOrigin, sameOrigin, claimConfirmSend, emailHash, prefsToken, readPrefsToken, prefsUrl, COOLDOWN_MIN,
   PREFS_PROP, PREFS_LINK_TEMPLATE, ensurePrefsProperty, setPrefsProperty, page};

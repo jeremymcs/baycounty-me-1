@@ -27,7 +27,19 @@ const {prepare, sha256, safeName} = require('./_finance/pipeline');
 const publisher = require('./_finance/publish');
 
 const MAX_INLINE = 3 * 1024 * 1024; // base64 uploads through the function (Vercel caps bodies at 4.5 MB); bigger files go to storage first
+const MAX_STORAGE_BYTES = 15 * 1024 * 1024;
 const bad = (msg, status = 400) => Object.assign(new Error(msg), {status});
+function requirePosInt(v, label = 'id') {
+  if (typeof v === 'number') {
+    if (!Number.isSafeInteger(v) || v < 1) throw bad(`Invalid ${label}.`, 400);
+    return v;
+  }
+  const s = String(v ?? '').trim();
+  if (!/^\d{1,12}$/.test(s)) throw bad(`Invalid ${label}.`, 400);
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < 1) throw bad(`Invalid ${label}.`, 400);
+  return n;
+}
 const body = req => {
   if (req.method === 'GET') return {};
   try { return typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}; }
@@ -44,8 +56,9 @@ async function ingest(deps, ws, b, who) {
   const {q} = deps;
   const w = await store.workspace(q, ws);
   let buffer, path = b.path ? String(b.path) : null, filename = safeName(b.filename || (path && path.split('/').pop()));
-  if (b.upload_id && !b.content && !path) {
-    const u = await store.getUpload(q, ws, Number(b.upload_id));
+  const uploadId = b.upload_id != null && b.upload_id !== '' ? requirePosInt(b.upload_id, 'upload_id') : null;
+  if (uploadId && !b.content && !path) {
+    const u = await store.getUpload(q, ws, uploadId);
     path = u.storage_path; filename = u.original_name;
   }
   if (b.content) {
@@ -54,6 +67,7 @@ async function ingest(deps, ws, b, who) {
   } else if (path) {
     if (!path.startsWith(ws + '/') || path.includes('..')) throw bad('That file path isn’t in this workspace.');
     buffer = await deps.storage.get(path);
+    if (buffer.length > MAX_STORAGE_BYTES) throw bad('That file is too big to process (15 MB max).', 413);
   } else throw bad('Send the file as base64 "content" with a "filename", or the "path" from upload-url.');
   if (!buffer.length) throw bad('The file is empty.');
 
@@ -156,32 +170,37 @@ async function route(deps, req, res, action) {
     }
     case 'ingest': return ingest(deps, ws, b, who);
     case 'replace': {
-      await publisher.unpublish(q, ws, Number(b.upload_id));  // a withdrawn file comes off the public pages too
-      await store.replaceUpload(q, ws, Number(b.upload_id));
-      await store.log(q, ws, who.email, 'upload_replaced', {upload_id: Number(b.upload_id)});
+      const uploadId = requirePosInt(b.upload_id, 'upload_id');
+      await publisher.unpublish(q, ws, uploadId);  // a withdrawn file comes off the public pages too
+      await store.replaceUpload(q, ws, uploadId);
+      await store.log(q, ws, who.email, 'upload_replaced', {upload_id: uploadId});
       return {ok: true, rules: await store.refreshFlags(q, ws)};
     }
     case 'file': {
-      const u = await store.getUpload(q, ws, Number(Q.upload_id));
+      const uploadId = requirePosInt(Q.upload_id, 'upload_id');
+      const u = await store.getUpload(q, ws, uploadId);
       if (!u.storage_path) throw bad('The original file wasn’t stored.', 404);
       return {url: await deps.storage.signedDownload(u.storage_path), name: u.original_name};
     }
     case 'flags': return store.listFlags(q, ws, Q);
-    case 'flag': return store.flagDetail(q, ws, Number(Q.id));
+    case 'flag': return store.flagDetail(q, ws, requirePosInt(Q.id, 'flag id'));
     case 'flag-status': {
-      await store.setFlagStatus(q, ws, Number(b.id), String(b.status || ''), b.note, who.email);
-      await store.log(q, ws, who.email, 'flag_status', {id: Number(b.id), status: b.status});
+      const flagId = requirePosInt(b.id, 'flag id');
+      await store.setFlagStatus(q, ws, flagId, String(b.status || ''), b.note, who.email);
+      await store.log(q, ws, who.email, 'flag_status', {id: flagId, status: b.status});
       return {ok: true};
     }
     case 'run-rules': return {ok: true, rules: await store.refreshFlags(q, ws)};
     case 'publish': {
-      const r = await publisher.publish(q, ws, Number(b.upload_id), who.email);
-      await store.log(q, ws, who.email, 'upload_published', {upload_id: Number(b.upload_id), rows: r.rows});
+      const uploadId = requirePosInt(b.upload_id, 'upload_id');
+      const r = await publisher.publish(q, ws, uploadId, who.email);
+      await store.log(q, ws, who.email, 'upload_published', {upload_id: uploadId, rows: r.rows});
       return r;
     }
     case 'unpublish': {
-      const r = await publisher.unpublish(q, ws, Number(b.upload_id));
-      await store.log(q, ws, who.email, 'upload_unpublished', {upload_id: Number(b.upload_id), rows: r.removed});
+      const uploadId = requirePosInt(b.upload_id, 'upload_id');
+      const r = await publisher.unpublish(q, ws, uploadId);
+      await store.log(q, ws, who.email, 'upload_unpublished', {upload_id: uploadId, rows: r.removed});
       return r;
     }
     case 'members': {
@@ -207,6 +226,7 @@ function createHandler(deps) {
       return res.status(200).json(await route(deps, req, res, action));
     } catch (e) {
       const status = e.status || 500;
+      if (status === 429) res.setHeader('Retry-After', String(Math.max(1, Number(e.retryAfter) || 60)));
       if (status >= 500) console.error('finance', action, e);
       return res.status(status).json({error: status >= 500 && !e.status ? 'Something went wrong. Try again, or check the server log.' : e.message});
     }

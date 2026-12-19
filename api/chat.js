@@ -7,9 +7,9 @@
 const crypto = require('crypto');
 const {q} = require('./_db');
 const {gate, ipHash} = require('./_gate');
+const {isAllowedOrigin} = require('./_alerts');
 const C = require('./_chat');
 
-const ALLOWED = /^https:\/\/((www\.)?baycounty\.me|[a-z0-9-]+\.vercel\.app)$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const MESSAGES = {
   off: 'The Ask feature is turned off right now. Search the site instead, or try again later.',
   budget: 'Ask has answered all the questions it can for today. It starts again at midnight Central time. Search works in the meantime.',
@@ -25,7 +25,10 @@ function memCheck(ih) {
   if (mem.day !== d) { mem.day = d; mem.spent = 0; mem.hits.clear(); }
   if (mem.spent >= Number(process.env.CHAT_DAILY_USD || 5)) return {ok: false, reason: 'budget'};
   const now = Date.now(), rec = (mem.hits.get(ih) || []).filter(t => now - t < 3600e3);
-  if (rec.length >= 20) return {ok: false, reason: 'hour'};
+  if (rec.length >= 20) {
+    const retryAfter = Math.max(1, Math.ceil(((rec[0] || now) + 3600e3 - now) / 1000));
+    return {ok: false, reason: 'hour', retry_after: retryAfter};
+  }
   rec.push(now); mem.hits.set(ih, rec);
   return {ok: true};
 }
@@ -54,11 +57,11 @@ function getClient() {
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const origin = req.headers.origin || '';
-  if (origin && ALLOWED.test(origin)) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
+  if (origin && isAllowedOrigin(origin, {allowLocal: true})) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
   if (req.method === 'OPTIONS') { res.setHeader('Access-Control-Allow-Methods', 'GET, POST'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type'); return res.status(204).end(); }
   if (req.method === 'GET') return res.status(200).json({available: !!process.env.ANTHROPIC_API_KEY, max_question: C.MAX_QUESTION});
   if (req.method !== 'POST') return res.status(405).json({error: 'Use POST'});
-  if (origin && !ALLOWED.test(origin)) return res.status(403).json({error: 'Forbidden'});
+  if (origin && !isAllowedOrigin(origin, {allowLocal: true})) return res.status(403).json({error: 'Forbidden'});
   if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({error: MESSAGES.nokey, reason: 'nokey'});
 
   let body = req.body;
@@ -74,7 +77,14 @@ module.exports = async (req, res) => {
 
   const ih = ipHash(req);
   const lim = await check(ih);
-  if (!lim.ok) return res.status(lim.reason === 'off' || lim.reason === 'budget' ? 503 : 429).json({error: MESSAGES[lim.reason] || 'Try again later.', reason: lim.reason});
+  if (!lim.ok) {
+    const isLimited = lim.reason !== 'off' && lim.reason !== 'budget';
+    if (isLimited) {
+      const retryAfter = lim.retry_after || (lim.reason === 'day' ? 3600 : 60);
+      res.setHeader('Retry-After', String(Math.max(1, Number(retryAfter) || 60)));
+    }
+    return res.status(isLimited ? 429 : 503).json({error: MESSAGES[lim.reason] || 'Try again later.', reason: lim.reason});
+  }
 
   const model = [lim.model, process.env.CHAT_MODEL].find(m => m && C.PRICES[m]) || C.DEFAULT_MODEL;
   const effort = ['low', 'medium', 'high'].includes(process.env.CHAT_EFFORT) ? process.env.CHAT_EFFORT : 'medium';

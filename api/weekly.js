@@ -57,7 +57,7 @@ async function alreadyMade(monday, key) {
 }
 
 module.exports = async (req, res) => {
-  if ((req.headers.authorization || '') !== `Bearer ${process.env.CRON_SECRET}` || !process.env.CRON_SECRET) return res.status(401).json({ok: false});
+  if (!require('./_gate').isCronAuthorized(req)) return res.status(401).json({ok: false});
   const key = process.env.RESEND_FULL_KEY;
   if (!key) return res.status(500).json({ok: false, error: 'RESEND_FULL_KEY missing'});
   const reviewer = process.env.DIGEST_REVIEWER || 'hello@fluxlabs.net';
@@ -66,20 +66,20 @@ module.exports = async (req, res) => {
   // each account gets the week once. With test=1, only the reviewer's own account (if they have one) gets a copy.
   if (req.query && req.query.home === '1') {
     try { return res.status(200).json({ok: true, home: await require('./_account').weeklyRun(req, {only: test ? reviewer : null})}); }
-    catch (e) { console.error('weekly home:', e.message); return res.status(500).json({ok: false, error: e.message}); }
+    catch (e) { console.error('weekly home:', e.message); return res.status(500).json({ok: false, error: 'Home weekly run failed.'}); }
   }
   const attempt = Math.min(LAST_TRY, Math.max(1, parseInt(req.query && req.query.try, 10) || LAST_TRY));
   const fail = async (code, why) => {
     console.error('weekly:', why);
     if (!test) await resend('/emails', 'POST', {from: FROM, to: [reviewer], ...reviewEmail('failed', {why})}, key).catch(() => {});
-    return res.status(code).json({ok: false, error: why});
+    return res.status(code).json({ok: false, error: code >= 500 ? 'Weekly email run failed.' : why});
   };
   let ed;
   try { ed = await loadEdition(); } catch (e) { return fail(502, e.message); }
   const monday = thisMonday();
   if (!test) {
     let made;
-    try { made = await alreadyMade(monday, key); } catch (e) { return attempt < LAST_TRY ? res.status(503).json({ok: false, waiting: e.message}) : fail(502, e.message); }
+    try { made = await alreadyMade(monday, key); } catch (e) { return attempt < LAST_TRY ? res.status(503).json({ok: false, waiting: 'Resend broadcasts temporarily unavailable.'}) : fail(502, e.message); }
     if (made) return res.status(200).json({ok: true, skipped: `already made this week (${made.status || 'draft'})`, id: made.id});
   }
   if (ed.week_of !== monday && !test) {
@@ -95,7 +95,7 @@ module.exports = async (req, res) => {
   if (test) { // one copy to the reviewer, with their own manage link in place of the broadcast placeholders
     const fill = s => s.split('{{{contact.prefs_token|none}}}').join(prefsUrl(reviewer).split('?t=')[1]).split('{{{RESEND_UNSUBSCRIBE_URL}}}').join(prefsUrl(reviewer));
     const r = await resend('/emails', 'POST', {from: FROM, to: [reviewer], reply_to: 'hello@fluxlabs.net', subject: `[Test] ${m.subject}`, html: fill(m.html), text: fill(m.text)}, key);
-    return res.status(r.ok ? 200 : 502).json({ok: r.ok, test: true, to: reviewer, id: r.body && r.body.id, error: r.ok ? undefined : r.body});
+    return res.status(r.ok ? 200 : 502).json({ok: r.ok, test: true, to: reviewer, id: r.body && r.body.id, error: r.ok ? undefined : 'Resend rejected the test email.'});
   }
   const autosend = process.env.WEEKLY_AUTOSEND === '1';
   await ensurePrefsProperty(key).catch(e => console.error('weekly: prefs property', e.message));

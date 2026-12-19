@@ -24,32 +24,31 @@
 // (default, anyone with an email address) or invite (new addresses are saved as pending until an admin turns them on).
 const crypto = require('crypto');
 const {q, hasDb} = require('./_db');
-const {derive, ipOf} = require('./_gate');
+const {derive, ipOf, rateLimit, sha256} = require('./_gate');
 const {FROM, resend, sameOrigin} = require('./_alerts');
 const {realtorSignInEmail, realtorReportEmail} = require('./_emails');
 const {admins} = require('./_session');
 
 const SITE = 'https://baycounty.me';
 const COOKIE = 'bcm_agent';
-const SESSION_DAYS = 30;
 const LINK_MIN = 20;
 const MAX_LOGO = 400000, MAX_PHOTO = 300000;
 const MAX_PDF = 3 * 1024 * 1024, MAX_TO = 5, EMAILS_PER_DAY = 30;
 const bad = (msg, status = 400) => Object.assign(new Error(msg), {status, expose: true});
 
-/* ---------- signed tokens (same shape as the admin session, its own key) ---------- */
+/* ---------- signed login-link tokens (same shape as the admin login link, its own key) ---------- */
 const b64 = s => Buffer.from(s).toString('base64url');
 const sign = s => crypto.createHmac('sha256', derive('bcm-agent-v1')).update(s).digest('base64url');
 function makeToken(obj) { const body = b64(JSON.stringify(obj)); return body + '.' + sign(body); }
 function readToken(tok) {
-  const [body, sig] = String(tok || '').split('.');
+  const parts = String(tok || '').split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
   if (!body || !sig || !process.env.ALERTS_SECRET) return null;
   const want = sign(body);
   if (want.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig))) return null;
   try { const p = JSON.parse(Buffer.from(body, 'base64url').toString()); return p.exp > Date.now() ? p : null; } catch (e) { return null; }
 }
-const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
-const setCookie = (res, val, maxAge) => res.setHeader('Set-Cookie', `${COOKIE}=${val}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
 
 /* ---------- validation ---------- */
 const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]{1,190}\.[a-z]{2,24}$/i;
@@ -91,25 +90,20 @@ const BRAND_COLS = ['agent_name', 'title', 'brokerage', 'license_no', 'phone', '
 const signupMode = () => (String(process.env.REALTOR_SIGNUP || 'open').toLowerCase() === 'invite' ? 'invite' : 'open');
 async function agentByEmail(email) { return (await q('select * from realtor.agents where email = $1', [email]))[0] || null; }
 const A = () => require('./_account');
-// Who is asking: the signed-in account (if any) and the agent row with the same email (if any). The older bcm_agent
-// cookie counts when there is no account session; the handler then swaps it for one (see upgrade()).
+// Who is asking: the signed-in DB-backed account session (if any) and the agent row with the same email (if any).
+// Legacy stateless bcm_agent cookies are no longer accepted.
 async function who(req) {
   const user = await A().session(req);
-  let agent = user ? await agentByEmail(user.email) : null, legacy = false;
-  if (!user) {
-    const t = readToken(cookies(req)[COOKIE]);
-    if (t && t.kind === 'agent') { agent = (await q('select * from realtor.agents where id = $1', [t.id]))[0] || null; legacy = !!agent; }
-  }
-  return {user, agent, legacy, active: agent && agent.status === 'active' ? agent : null};
+  const agent = user ? await agentByEmail(user.email) : null;
+  return {user, agent, legacy: false, active: agent && agent.status === 'active' ? agent : null};
 }
-// Older console cookie, no account session: start one for the agent's email and drop the old cookie, so from here on the
-// realtor is signed in to the whole site with one sign-in.
+// Start a DB-backed account session for the agent's email and clear any stale legacy bcm_agent cookie.
 async function upgrade(res, w) {
   const cs = [`${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`];
   try {
     const u = await A().signInUser(w.agent.email);
     cs.push(...A().sessionCookies(await A().startSession(u.id, 'web')));
-  } catch (e) { return false; } // a paused account: keep the console cookie as it is
+  } catch (e) { return false; }
   res.setHeader('Set-Cookie', cs);
   return true;
 }
@@ -169,8 +163,16 @@ function reportEmail(b, agent, brand) {
 }
 
 /* ---------- handler ---------- */
-const loginHits = new Map();
-const body = req => (typeof req.body === 'string' ? (() => { try { return JSON.parse(req.body || '{}'); } catch (e) { return Object.fromEntries(new URLSearchParams(req.body)); } })() : req.body || {});
+const formBody = req => (typeof req.body === 'string' ? Object.fromEntries(new URLSearchParams(req.body)) : req.body || {});
+function jsonBody(req) {
+  if (typeof req.body === 'string') {
+    const ct = String((req.headers || {})['content-type'] || '').toLowerCase();
+    if (!ct.includes('application/json')) throw bad('Content-Type must be application/json.', 415);
+    try { return JSON.parse(req.body || '{}'); }
+    catch (e) { throw bad('The request body isn’t valid JSON.', 400); }
+  }
+  return req.body || {};
+}
 
 async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -181,23 +183,26 @@ async function handler(req, res) {
     if (action === 'login' && req.method === 'POST') {
       if (!sameOrigin(req)) throw bad('Sign in from baycounty.me.', 403);
       const ip = ipOf(req), now = Date.now();
-      const recent = (loginHits.get(ip) || []).filter(t => now - t < 600e3); recent.push(now); loginHits.set(ip, recent);
-      if (recent.length > 5) throw bad('Too many sign-in attempts. Try again in a few minutes.', 429);
-      const email = String(body(req).email || '').trim().toLowerCase();
+      const ipRl = await rateLimit('realtor_login_ip', sha256('ip|' + ip).slice(0, 24), 600, 5, q);
+      if (!ipRl.allowed) throw Object.assign(bad('Too many sign-in attempts. Try again in a few minutes.', 429), {retryAfter: ipRl.retryAfter});
+      const email = String(jsonBody(req).email || '').trim().toLowerCase();
       if (!EMAIL.test(email)) throw bad('Enter a valid email address.');
+      const sameResp = {ok: true, message: signupMode() === 'invite'
+        ? 'If that address has access, a sign-in link is on its way. New addresses are added once BayCounty.me turns them on.'
+        : 'Check your email for a sign-in link. It works once and lasts 20 minutes.'};
+      const emailRl = await rateLimit('realtor_login_email', sha256('email|' + email).slice(0, 24), 900, 3, q);
+      if (!emailRl.allowed) return res.status(200).json(sameResp);
       const existing = await agentByEmail(email);
       const isAdmin = admins().includes(email);
       const send = existing ? existing.status === 'active' : (signupMode() === 'open' || isAdmin);
       if (!existing && !send) await q(`insert into realtor.agents (email, status) values ($1, 'pending') on conflict (email) do nothing`, [email]);
       if (send) {
-        const tok = makeToken({kind: 'login', e: email, n: crypto.randomBytes(9).toString('base64url'), exp: now + LINK_MIN * 60e3});
+        const tok = makeToken({kind: 'login', e: email, n: crypto.randomBytes(16).toString('base64url'), exp: now + LINK_MIN * 60e3});
         const m = realtorSignInEmail(`${SITE}/api/realtor?action=verify&t=${encodeURIComponent(tok)}`, LINK_MIN);
         const r = await resend('/emails', 'POST', {from: FROM, to: [email], subject: m.subject, text: m.text, html: m.html}, process.env.RESEND_FULL_KEY || process.env.RESEND_API_KEY);
         if (!r.ok) console.error('realtor login email', r.status);
       }
-      return res.status(200).json({ok: true, message: signupMode() === 'invite'
-        ? 'If that address has access, a sign-in link is on its way. New addresses are added once BayCounty.me turns them on.'
-        : 'Check your email for a sign-in link. It works once and lasts 20 minutes.'});
+      return res.status(200).json(sameResp);
     }
     if (action === 'verify' && req.method === 'GET') {
       if (!req.query.t && req.query['amp;t']) req.query.t = req.query['amp;t'];
@@ -207,7 +212,8 @@ async function handler(req, res) {
       return res.status(200).send(confirmPage(!!(t && t.kind === 'login'), t && t.e, String(req.query.t || '').replace(/[^A-Za-z0-9._-]/g, '')));
     }
     if (action === 'verify' && req.method === 'POST') {
-      const t = readToken(body(req).t);
+      if (!sameOrigin(req)) throw bad('Sign in from baycounty.me.', 403);
+      const t = readToken(formBody(req).t);
       const fail = () => { res.setHeader('Location', '/realtor?signin=expired'); return res.status(303).end(); };
       if (!t || t.kind !== 'login') return fail();
       const used = await q('insert into realtor.logins (nonce, email) values ($1, $2) on conflict (nonce) do nothing returning nonce', [t.n, t.e]);
@@ -228,12 +234,16 @@ async function handler(req, res) {
         if (e.code !== '42703') throw e;
         await q('update realtor.agents set last_login_at = now(), login_count = login_count + 1 where id = $1', [a.id]);
       }
-      if (!(await upgrade(res, {agent: a}))) setCookie(res, makeToken({kind: 'agent', id: a.id, exp: Date.now() + SESSION_DAYS * 864e5}), SESSION_DAYS * 86400);
+      if (!(await upgrade(res, {agent: a}))) return fail();
       res.setHeader('Location', '/realtor'); return res.status(303).end();
     }
     if (action === 'logout') {
+      if (req.method !== 'POST') throw bad('Use POST.', 405);
       // One sign-in, one sign-out: end the account session too, so the console and My home sign out together.
       const u = await A().session(req);
+      if (u && u.via === 'cookie' && (req.headers['x-bcm-agent'] !== '1' || !sameOrigin(req))) {
+        throw bad('That request didn’t come from the console.', 403);
+      }
       if (u) await q('delete from account.sessions where token_hash = $1', [u.token_hash]);
       res.setHeader('Set-Cookie', [`${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`, ...A().sessionCookies('')]);
       return res.status(200).json({ok: true});
@@ -243,6 +253,7 @@ async function handler(req, res) {
     if (action === 'join' && req.method === 'POST') {
       if (!w.user) return res.status(401).json({error: 'Sign in first.', signup: signupMode()});
       if (req.headers['x-bcm-agent'] !== '1' || !sameOrigin(req)) throw bad('That request didn’t come from the console.', 403);
+      jsonBody(req);
       let a = w.agent;
       if (!a) {
         const open = signupMode() === 'open' || admins().includes(w.user.email);
@@ -264,11 +275,10 @@ async function handler(req, res) {
     }
     const agent = w.active;
     if (!agent) return res.status(401).json({error: 'Sign in first.', signup: signupMode(), account: joinState(w.user, w.agent)});
-    if (w.legacy) await upgrade(res, w);
     if (action === 'me' && req.method === 'GET') return res.status(200).json(await me(agent));
     if (req.method !== 'POST') throw bad('Use POST.', 405);
     if (req.headers['x-bcm-agent'] !== '1' || !sameOrigin(req)) throw bad('That request didn’t come from the console.', 403);
-    const b = body(req);
+    const b = jsonBody(req);
     if (action === 'brand') {
       const row = cleanBrand(b);
       await q(`insert into realtor.brands (agent_id, ${BRAND_COLS.join(', ')}, updated_at) values ($1, ${BRAND_COLS.map((_, i) => '$' + (i + 2)).join(', ')}, now())
@@ -286,7 +296,7 @@ async function handler(req, res) {
     }
     if (action === 'email') {
       const [{n}] = await q(`select count(*)::int as n from realtor.report_emails where agent_id = $1 and sent_at > now() - interval '1 day'`, [agent.id]);
-      if (n >= EMAILS_PER_DAY) throw bad(`You’ve sent ${EMAILS_PER_DAY} reports in the last day. Try again tomorrow, or download the PDF.`, 429);
+      if (n >= EMAILS_PER_DAY) throw Object.assign(bad(`You’ve sent ${EMAILS_PER_DAY} reports in the last day. Try again tomorrow, or download the PDF.`, 429), {retryAfter: 3600});
       const [brand] = await q('select agent_name, title, brokerage, phone, email from realtor.brands where agent_id = $1', [agent.id]);
       const mail = reportEmail(b, agent, brand);
       const r = await resend('/emails', 'POST', mail, process.env.RESEND_FULL_KEY || process.env.RESEND_API_KEY);
@@ -310,11 +320,12 @@ async function handler(req, res) {
         await q('delete from realtor.logins where lower(email) = lower($1)', [agent.email]).catch(ignoreMissing);
         await q('delete from realtor.agents where id = $1', [agent.id]);
       }
-      if (w.legacy) setCookie(res, '', 0);
+      res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
       return res.status(200).json({ok: true, deleted: true});
     }
     throw bad('Unknown action.', 404);
   } catch (e) {
+    if (e.status === 429) res.setHeader('Retry-After', String(Math.max(1, Number(e.retryAfter) || 60)));
     if (!e.expose) console.error('realtor', action, e);
     return res.status(e.status || 500).json({error: e.expose ? e.message : 'Something went wrong. Please try again.'});
   }

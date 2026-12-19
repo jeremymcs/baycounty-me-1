@@ -75,7 +75,7 @@ test('one sign-in: the console uses the account sign-in, and its link can come b
   assert.equal(A.nextOf('https://evil.example/'), '/account');
   assert.equal(A.nextOf(undefined), '/account');
   const [main, flag] = A.sessionCookies('tok');
-  assert.match(main, /^bcm_user=tok; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=5184000$/);
+  assert.match(main, /^bcm_user=tok; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000$/);
   assert.match(flag, /^bcm_in=1;/);
   assert.match(A.sessionCookies('')[0], /Max-Age=0$/);
 });

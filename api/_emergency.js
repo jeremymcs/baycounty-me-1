@@ -401,6 +401,16 @@ function ipawsNotice(cap, place, cfg) {
   });
 }
 
+function isAllowedIpawsUrl(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  try {
+    const u = new URL(decode(raw).trim());
+    return u.protocol === 'https:' && u.hostname.toLowerCase() === 'apps.fema.gov';
+  } catch (e) {
+    return false;
+  }
+}
+
 // Live IPAWS alerts for a place: EAS messages for the state (fetched one by one) and public messages from the last day.
 async function ipaws(place = 'fl-bay', now = Date.now()) {
   const cfg = placeConfig(place);
@@ -408,7 +418,9 @@ async function ipaws(place = 'fl-bay', now = Date.now()) {
   const feed = await get(`${IPAWS}/feed`, {timeout: 12000});
   const links = String(feed).split(/<entry>/).slice(1)
     .filter(e => new RegExp(`term="${cfg.ipaws.state_fips}" label="statefips"`).test(e))
-    .map(e => (e.match(/<link href="([^"]+)"/) || [])[1]).filter(Boolean).slice(0, 25);
+    .map(e => decode((e.match(/<link href="([^"]+)"/) || [])[1] || '').trim())
+    .filter(isAllowedIpawsUrl)
+    .slice(0, 25);
   const caps = [];
   const eas = await Promise.allSettled(links.map(u => get(u, {timeout: 9000})));
   for (const r of eas) if (r.status === 'fulfilled') caps.push(parseCap(r.value));
@@ -528,5 +540,5 @@ const SEV_RANK = {extreme: 0, severe: 1, moderate: 2, minor: 3, info: 4};
 const byUrgency = (a, b) => (SEV_RANK[a.severity] ?? 5) - (SEV_RANK[b.severity] ?? 5) || String(b.updated || b.issued || '').localeCompare(String(a.updated || a.issued || ''));
 
 module.exports = {nwsThreat, SOURCES, placeConfig, plain, decode, clip, classify, zonesIn, parseRss, rssNotices, nwsNotice, nws, nwsRecent, alertCenters, newsFeeds,
-  localTime, statusPages, statusPageText, statusPageNotice, fl511, fl511Notices, fl511Time, parseShelters, shelters, shelterNotices, zoneAt, geocode, zoneGeometry, parseCap, ipawsNotice, ipaws, readAll, staffAlerts, pushTopic, topicsFor, TOPICS, ALERT_TYPES, AREAS, LOCAL_KINDS, reaches, isUrgent, quietNow, DEFAULT_TOPICS,
+  localTime, statusPages, statusPageText, statusPageNotice, fl511, fl511Notices, fl511Time, parseShelters, shelters, shelterNotices, zoneAt, geocode, zoneGeometry, parseCap, ipawsNotice, ipaws, isAllowedIpawsUrl, readAll, staffAlerts, pushTopic, topicsFor, TOPICS, ALERT_TYPES, AREAS, LOCAL_KINDS, reaches, isUrgent, quietNow, DEFAULT_TOPICS,
   byUrgency, NWS_PUSH, NEWS_DAYS, slug, notice, get};

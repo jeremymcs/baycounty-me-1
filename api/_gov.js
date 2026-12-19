@@ -9,6 +9,8 @@
 //    The only action is a flag (gov.flags), which BayCounty.me checks against the source and answers in /admin.
 const crypto = require('crypto');
 const {session: adminSession, admins} = require('./_session');
+const {requireSecret} = require('./_env');
+const {ipOf, rateLimit} = require('./_gate');
 
 // records: a finance or clerk contact who sends records (Send records tab) and reads everything else, nothing more.
 // official: an elected commissioner or council member (migration 0097). Reads only, like a viewer, and opens on their
@@ -25,8 +27,19 @@ const MAX_ATTEMPTS = 5;
 const COUNTYWIDE = 'All of Bay County';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), {status});
+function requirePositiveInt(v, label = 'id') {
+  if (typeof v === 'number') {
+    if (!Number.isSafeInteger(v) || v < 1) throw bad(`Invalid ${label}.`, 400);
+    return v;
+  }
+  const s = String(v ?? '').trim();
+  if (!/^\d{1,12}$/.test(s)) throw bad(`Invalid ${label}.`, 400);
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < 1) throw bad(`Invalid ${label}.`, 400);
+  return n;
+}
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
-const secret = () => process.env.GOV_HASH_SECRET || process.env.ALERTS_SECRET || 'baycounty.me-gov';
+const secret = () => (process.env.GOV_HASH_SECRET ? requireSecret('GOV_HASH_SECRET') : requireSecret('ALERTS_SECRET'));
 const codeHash = (email, code) => crypto.createHmac('sha256', secret()).update(`gov-login|${email}|${code}`).digest('hex');
 const normEmail = e => String(e || '').trim().toLowerCase();
 const validEmail = e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && e.length <= 254;
@@ -74,8 +87,13 @@ function areaShape(v) {
 
 function cookieValue(req, name) {
   for (const part of String((req.headers || {}).cookie || '').split(';')) {
-    const [k, ...v] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(v.join('='));
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      const v = part.slice(idx + 1).trim();
+      try { return decodeURIComponent(v); } catch (e) { return v; }
+    }
   }
   return null;
 }
@@ -91,8 +109,8 @@ async function caller(req, q) {
     const rows = await q(`update gov.sessions set last_seen_at = now() where token_hash = $1 and revoked_at is null and expires_at > now() returning email`, [sha(tok)]);
     if (!rows.length) return null;
     const email = normEmail(rows[0].email);
-    // A BayCounty.me admin (ADMIN_EMAILS) signed in with an emailed code, e.g. in the staff app: owner everywhere.
-    return {email, via: 'session', token: tok, ...(admins().includes(email) ? {admin: true} : {})};
+    // 6-digit OTP sessions never grant global BayCounty.me admin privilege; only a verified adminSession cookie does.
+    return {email, via: 'session', token: tok};
   };
   if (/^Bearer\s+bcmg_\S+/i.test(auth)) return fromToken(auth.replace(/^Bearer\s+/i, '').trim());
   const csrf = unsafe && h['x-bcm-gov'] !== '1' && h['x-bcm-admin'] !== '1';
@@ -101,7 +119,7 @@ async function caller(req, q) {
     const u = await fromToken(c);
     if (u) return csrf ? {...u, csrf: true} : u;
   }
-  const s = adminSession(req);
+  const s = await adminSession(req);
   if (!s) return null;
   return {email: normEmail(s.e), via: 'admin', admin: true, ...(csrf ? {csrf: true} : {})};
 }
@@ -137,13 +155,11 @@ const log = (q, ws, email, action, detail = {}) =>
   q('insert into gov.activity (workspace_id, email, action, detail) values ($1, $2, $3, $4)', [ws, email, action, JSON.stringify(detail)]).catch(e => console.error('gov log', e.message));
 
 /* ---------- email-code sign-in ---------- */
-const hits = new Map();
-function ipLimited(req) {
-  const ip = String((req.headers || {})['x-real-ip'] || (req.headers || {})['x-forwarded-for'] || 'unknown').split(',')[0].trim();
-  const now = Date.now(), recent = (hits.get(ip) || []).filter(t => now - t < 600e3);
-  recent.push(now); hits.set(ip, recent);
-  if (hits.size > 5000) hits.delete(hits.keys().next().value);
-  return {limited: recent.length > 10, ipHash: sha('ip|' + ip).slice(0, 24)};
+async function ipLimited(req, q, bucket = 'gov_login_ip') {
+  const ip = ipOf(req);
+  const ipHash = sha('ip|' + ip).slice(0, 24);
+  const rl = await rateLimit(bucket, ipHash, 600, 10, q);
+  return {limited: !rl.allowed, retryAfter: rl.retryAfter, ipHash};
 }
 
 function codeEmail(code) {
@@ -162,8 +178,10 @@ function codeEmail(code) {
 async function startLogin(q, req, body, sendEmail) {
   const email = normEmail(body.email), same = {ok: true, message: 'If that address has access, a 6-digit code is on its way.'};
   if (!validEmail(email)) throw bad('Enter your email address.');
-  const {limited, ipHash} = ipLimited(req);
-  if (limited) throw bad('Too many sign-in attempts. Try again in a few minutes.', 429);
+  const {limited, retryAfter, ipHash} = await ipLimited(req, q, 'gov_login_ip');
+  if (limited) throw Object.assign(bad('Too many sign-in attempts. Try again in a few minutes.', 429), {retryAfter});
+  const emailRl = await rateLimit('gov_login_email', sha('email|' + email).slice(0, 24), 900, 3, q);
+  if (!emailRl.allowed) return same;
   const [m] = await q('select 1 from gov.members where lower(email) = $1 limit 1', [email]);
   if (!m && !admins().includes(email)) return same;
   const [{n}] = await q(`select count(*)::int n from gov.login_codes where lower(email) = $1 and created_at > now() - interval '15 minutes'`, [email]);
@@ -180,13 +198,18 @@ async function finishLogin(q, req, res, body) {
   const email = normEmail(body.email), code = String(body.code || '').replace(/\D/g, '');
   const fail = msg => bad(msg || 'That code isn’t right. Check the newest email, or ask for a new code.');
   if (!validEmail(email) || code.length !== 6) throw fail('Enter the 6-digit code from the email.');
-  if (ipLimited(req).limited) throw bad('Too many sign-in attempts. Try again in a few minutes.', 429);
-  const [c] = await q(`select id, code_hash, attempts from gov.login_codes where lower(email) = $1 and used_at is null and expires_at > now()
-                       order by created_at desc limit 1`, [email]);
-  if (!c || c.attempts >= MAX_ATTEMPTS) throw fail('That code was already used or has expired. Send a new code.');
+  const ipRl = await ipLimited(req, q, 'gov_verify_ip');
+  if (ipRl.limited) throw Object.assign(bad('Too many sign-in attempts. Try again in a few minutes.', 429), {retryAfter: ipRl.retryAfter});
+  const [c] = await q(
+    `update gov.login_codes set attempts = attempts + 1
+     where id = (select id from gov.login_codes where lower(email) = $1 and used_at is null and expires_at > now() order by created_at desc limit 1)
+       and used_at is null and expires_at > now() and attempts < $2
+     returning id, code_hash, attempts`,
+    [email, MAX_ATTEMPTS],
+  );
+  if (!c || c.attempts > MAX_ATTEMPTS) throw fail('That code was already used or has expired. Send a new code.');
   const want = Buffer.from(c.code_hash), got = Buffer.from(codeHash(email, code));
   if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) {
-    await q('update gov.login_codes set attempts = attempts + 1 where id = $1', [c.id]);
     throw fail();
   }
   const used = await q('update gov.login_codes set used_at = now() where id = $1 and used_at is null returning id', [c.id]);
@@ -260,7 +283,7 @@ async function listPosts(q, w, kind) {
 
 async function savePost(q, w, kind, b, email) {
   const p = postKind(kind), clean = p.clean(b || {});
-  const id = b && b.id != null ? Number(b.id) : null;
+  const id = b && b.id != null && b.id !== '' ? requirePositiveInt(b.id, 'post id') : null;
   if (id) {
     const row = p.row(clean, w), cols = Object.keys(row);
     const r = await q(`update ${p.table} set ${cols.map((c, i) => `"${c}" = $${i + 3}`).join(', ')}, updated_at = now()
@@ -282,9 +305,10 @@ async function savePost(q, w, kind, b, email) {
 
 async function withdrawPost(q, w, kind, id, email) {
   const p = postKind(kind);
-  const r = await q(`delete from ${p.table} where id = $1 and origin = 'gov' and gov_id = $2 returning title`, [Number(id), w.id]);
+  const postId = requirePositiveInt(id, 'post id');
+  const r = await q(`delete from ${p.table} where id = $1 and origin = 'gov' and gov_id = $2 returning title`, [postId, w.id]);
   if (!r.length) throw bad('Only posts made in this workspace can be withdrawn.', 403);
-  await log(q, w.id, email, `${kind}_withdrawn`, {id: Number(id), title: r[0].title});
+  await log(q, w.id, email, `${kind}_withdrawn`, {id: postId, title: r[0].title});
   return {ok: true};
 }
 
@@ -318,11 +342,12 @@ async function createAlert(q, w, b, email, {admin = false} = {}) {
 }
 
 async function confirmAlert(q, w, id, email) {
+  const alertId = requirePositiveInt(id, 'alert id');
   const [a] = await q(`update gov.alerts set status = 'sent', confirmed_by = $3, sent_at = now(),
                          ends_at = now() + (ends_at - created_at)
-                       where id = $1 and workspace_id = $2 and status = 'pending' and lower(created_by) <> $3 returning ${ALERT_COLS}`, [Number(id), w.id, email]);
+                       where id = $1 and workspace_id = $2 and status = 'pending' and lower(created_by) <> $3 returning ${ALERT_COLS}`, [alertId, w.id, email]);
   if (!a) {
-    const [x] = await q('select status, created_by from gov.alerts where id = $1 and workspace_id = $2', [Number(id), w.id]);
+    const [x] = await q('select status, created_by from gov.alerts where id = $1 and workspace_id = $2', [alertId, w.id]);
     if (x && x.status === 'pending' && normEmail(x.created_by) === email) throw bad('A second person has to confirm a countywide alert.', 403);
     throw bad('That alert isn’t waiting for confirmation.', 409);
   }
@@ -331,8 +356,9 @@ async function confirmAlert(q, w, id, email) {
 }
 
 async function endAlert(q, w, id, email) {
+  const alertId = requirePositiveInt(id, 'alert id');
   const [a] = await q(`update gov.alerts set status = case when status = 'pending' then 'cancelled' else 'ended' end, ended_by = $3, ended_at = now()
-                       where id = $1 and workspace_id = $2 and status in ('pending', 'sent') returning ${ALERT_COLS}`, [Number(id), w.id, email]);
+                       where id = $1 and workspace_id = $2 and status in ('pending', 'sent') returning ${ALERT_COLS}`, [alertId, w.id, email]);
   if (!a) throw bad('That alert has already ended.', 409);
   await log(q, w.id, email, a.status === 'cancelled' ? 'alert_cancelled' : 'alert_ended', {id: a.id, title: a.title});
   return a;
@@ -482,8 +508,9 @@ async function adminFlags(q, status = 'open') {
 
 async function adminFlagReview(q, b, email) {
   if (!['fixed', 'not_changed', 'open'].includes(b.status)) throw bad('Status must be fixed, not_changed or open.');
+  const flagId = requirePositiveInt(b.id, 'flag id');
   const [f] = await q(`update gov.flags set status = $2, reply = $3, reviewed_by = $4, reviewed_at = now() where id = $1 returning id, workspace_id, status`,
-    [Number(b.id), b.status, txt(b.reply, 2000), email]);
+    [flagId, b.status, txt(b.reply, 2000), email]);
   if (!f) throw bad('No such flag.', 404);
   await log(q, f.workspace_id, email, 'flag_answered', {id: f.id, status: f.status});
   return {ok: true};
@@ -513,6 +540,6 @@ async function setMember(q, ws, b, by) {
 }
 
 module.exports = {ROLES, CAN, ROLE_LABEL, COOKIE, COUNTYWIDE, NOTICE_KINDS, JOB_TYPES, ALERT_KINDS, RECORDS, POSTS, TOPIC_OF,
-  caller, workspacesFor, requireRole, log, startLogin, finishLogin, logout, codeEmail,
+  requirePositiveInt, caller, workspacesFor, requireRole, log, startLogin, finishLogin, logout, codeEmail,
   adminRemoveAlert, areaShape, listPosts, savePost, withdrawPost, createAlert, confirmAlert, endAlert, reach, liveNotices, records, addFlag, publicPosts,
   adminOverview, ownerOverview, adminFlags, adminFlagReview, setMember, PERSON_NAME, seatsNow};

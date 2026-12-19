@@ -85,7 +85,7 @@ async function sendOne(key, o) {
 }
 
 module.exports = async (req, res) => {
-  if (!process.env.CRON_SECRET || (req.headers.authorization || '') !== `Bearer ${process.env.CRON_SECRET}`) return res.status(401).json({ok: false});
+  if (!require('./_gate').isCronAuthorized(req)) return res.status(401).json({ok: false});
   const key = process.env.RESEND_FULL_KEY;
   if (!key) return res.status(500).json({ok: false, error: 'RESEND_FULL_KEY missing'});
   if (!db.hasDb()) return res.status(500).json({ok: false, error: 'DATABASE_URL missing'});
@@ -97,7 +97,7 @@ module.exports = async (req, res) => {
   // Runs first and on its own, so a problem in the alerts run below can't hide it. ?health=1 runs only the check.
   let health = null;
   try { health = await require('./_health').checkAndNotify(key); }
-  catch (e) { console.error('ingest health', e); health = {error: e.message}; }
+  catch (e) { console.error('ingest health', e); health = {error: 'Health check failed.'}; }
   if ((req.query || {}).health) return res.status(200).json({ok: !health.error, health});
   // Records request drafts for sources that stopped publishing (_records_requests.js). Admins get one notice when new
   // drafts appear; nothing is sent to an agency until an admin approves it in /admin.
@@ -142,7 +142,7 @@ module.exports = async (req, res) => {
   } catch (e) {
     console.error('alerts-run', e);
     if (e.code === '42P01') return res.status(200).json({ok: false, error: 'Migration 0008 not applied yet.'});
-    return res.status(500).json({ok: false, error: e.message});
+    return res.status(500).json({ok: false, error: 'Alerts run failed.'});
   }
 };
 module.exports.plan = plan;

@@ -316,10 +316,14 @@ test('/alerts/manage exposes permanent subscriber erasure, calls alerts.erase_su
     assert.match(resGet.body, /name="action" value="erase"/);
     assert.match(resGet.body, /Permanently delete my email data/);
     assert.ok(queries.some(([s]) => /from alerts\.subscriptions .*limit 200/i.test(s)));
+    const csrfCookie = String(resGet.headers['set-cookie'] || '').split(';')[0];
+    assert.match(csrfCookie, /^bcm_csrf=/);
+    const csrfField = (resGet.body.match(/name="csrf" value="([^"]+)"/) || [])[1];
+    assert.ok(csrfField);
 
     queries.length = 0; fetches.length = 0;
     const resPost = mockRes();
-    await manage({method: 'POST', query: {}, headers: {origin: 'https://baycounty.me'}, body: `t=${encodeURIComponent(tok)}&action=erase`}, resPost);
+    await manage({method: 'POST', query: {}, headers: {origin: 'https://baycounty.me', cookie: csrfCookie}, body: `csrf=${encodeURIComponent(csrfField)}&t=${encodeURIComponent(tok)}&action=erase`}, resPost);
     assert.equal(resPost.code, 303);
     assert.match(resPost.headers.location, /m=erased$/);
     assert.ok(queries.some(([s, p]) => /select alerts\.erase_subscriber\(\$1\)/.test(s) && p[0] === 'sub@example.com'));

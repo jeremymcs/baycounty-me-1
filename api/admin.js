@@ -2,17 +2,28 @@
 // Sign-in is by emailed link to an address listed in ADMIN_EMAILS (comma-separated, set in Vercel).
 // The session is a signed, HttpOnly, SameSite=Strict cookie; changes also need the X-BCM-Admin header.
 const crypto = require('crypto');
-const {q, hasDb} = require('./_db');
-const {sha256, derive, ipOf} = require('./_gate');
+const db = require('./_db');
+const {sha256, ipOf, rateLimit} = require('./_gate');
 const {FROM, GOVS, resend} = require('./_alerts');
 const {adminSignInEmail} = require('./_emails');
 const {preview, PREVIEWS} = require('./_previews');
 
 const SITE = 'https://baycounty.me';
-const {COOKIE, SESSION_HOURS, admins, makeToken, readToken, session, setCookie} = require('./_session');
+const {SESSION_HOURS, admins, configured, makeToken, readToken, createSession, session, revokeSession, setCookie} = require('./_session');
 
-const loginHits = new Map();
-const audit = (admin, action, keyId, detail) => q('insert into apiadmin.audit (admin, action, key_id, detail) values ($1, $2, $3, $4)', [admin, action, keyId || null, detail ? JSON.stringify(detail) : null]);
+const audit = (admin, action, keyId, detail) => db.q('insert into apiadmin.audit (admin, action, key_id, detail) values ($1, $2, $3, $4)', [admin, action, keyId || null, detail ? JSON.stringify(detail) : null]);
+const q = (text, params) => db.q(text, params);
+function requirePosInt(v, label = 'id') {
+  if (typeof v === 'number') {
+    if (!Number.isSafeInteger(v) || v < 1) throw Object.assign(new Error(`Invalid ${label}.`), {status: 400});
+    return v;
+  }
+  const s = String(v ?? '').trim();
+  if (!/^\d{1,12}$/.test(s)) throw Object.assign(new Error(`Invalid ${label}.`), {status: 400});
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < 1) throw Object.assign(new Error(`Invalid ${label}.`), {status: 400});
+  return n;
+}
 
 function newKey() {
   const key = 'bcm_' + crypto.randomBytes(24).toString('base64url');
@@ -100,18 +111,22 @@ async function route(req, res, action, me) {
       return {key: k.key, record: row};
     }
     case 'update': {
+      const id = String(body.id || '').trim();
+      if (!UUID.test(id)) throw Object.assign(new Error('Invalid key id.'), {status: 400});
       const f = clean(body), cols = Object.keys(f);
-      if (!body.id || !cols.length) throw Object.assign(new Error('Nothing to change.'), {status: 400});
+      if (!cols.length) throw Object.assign(new Error('Nothing to change.'), {status: 400});
       if ('name' in f && !f.name) throw Object.assign(new Error('A key needs a name.'), {status: 400});
       const sets = cols.map((c, i) => `${c} = $${i + 2}`).join(', ');
-      const [row] = await q(`update apiadmin.keys set ${sets}, updated_at = now() where id = $1 returning id, name, status, per_minute, per_day`, [body.id, ...cols.map(c => f[c])]);
+      const [row] = await q(`update apiadmin.keys set ${sets}, updated_at = now() where id = $1 returning id, name, status, per_minute, per_day`, [id, ...cols.map(c => f[c])]);
       if (!row) throw Object.assign(new Error('Key not found.'), {status: 404});
       await audit(me.e, 'update_key', row.id, f);
       return {record: row};
     }
     case 'rotate': {
+      const id = String(body.id || '').trim();
+      if (!UUID.test(id)) throw Object.assign(new Error('Invalid key id.'), {status: 400});
       const k = newKey();
-      const [row] = await q(`update apiadmin.keys set prefix = $2, key_hash = $3, rotated_at = now(), updated_at = now() where id = $1 and status <> 'revoked' returning id, name, prefix`, [body.id, k.prefix, k.hash]);
+      const [row] = await q(`update apiadmin.keys set prefix = $2, key_hash = $3, rotated_at = now(), updated_at = now() where id = $1 and status <> 'revoked' returning id, name, prefix`, [id, k.prefix, k.hash]);
       if (!row) throw Object.assign(new Error('Key not found or revoked.'), {status: 404});
       await audit(me.e, 'rotate_key', row.id, null);
       return {key: k.key, record: row};
@@ -129,7 +144,7 @@ async function route(req, res, action, me) {
     }
     case 'stats': return stats(Q.key || 'all', Math.min(Math.max(parseInt(Q.days || '30', 10) || 30, 1), 90));
     case 'logs': {
-      const p = [], lim = Math.min(parseInt(Q.limit || '100', 10) || 100, 500);
+      const p = [], lim = Math.min(Math.max(parseInt(Q.limit || '100', 10) || 100, 1), 500);
       let w = 'true' + scope(Q.key, p)('r.');
       if (Q.before) {
         if (!/^\d{1,18}$/.test(String(Q.before))) throw Object.assign(new Error('"before" must be a log id (a whole number).'), {status: 400});
@@ -162,7 +177,8 @@ async function route(req, res, action, me) {
           from apiadmin.blocks b order by b.created_at desc`)};
     }
     case 'unblock': {
-      const [row] = await q('delete from apiadmin.blocks where id = $1 returning network::text network', [body.id]);
+      const id = requirePosInt(body.id, 'block id');
+      const [row] = await q('delete from apiadmin.blocks where id = $1 returning network::text network', [id]);
       if (!row) throw Object.assign(new Error('Block not found.'), {status: 404});
       await audit(me.e, 'unblock_ip', null, {network: row.network});
       return {ok: true};
@@ -204,12 +220,13 @@ async function route(req, res, action, me) {
     case 'sent': return require('./_sent').list({days: Math.min(Math.max(parseInt(Q.days || '7', 10) || 7, 1), 90),
       domain: Q.domain === undefined ? 'baycounty.me' : String(Q.domain).slice(0, 100), status: String(Q.status || '').slice(0, 30), q: String(Q.q || '').slice(0, 100)});
     case 'sent_detail': return require('./_sent').detail(String(Q.id || ''));
-    case 'agenda_items': return require('./_agendas').items(parseInt(Q.id, 10) || 0);
-    case 'agenda_file': return require('./_agendas').fileLink(parseInt(Q.id, 10) || 0);
+    case 'agenda_items': return require('./_agendas').items(requirePosInt(Q.id, 'agenda id'));
+    case 'agenda_file': return require('./_agendas').fileLink(requirePosInt(Q.id, 'agenda id'));
     case 'agenda_resolve': {
       if (req.method !== 'POST') throw Object.assign(new Error('Use POST.'), {status: 405});
-      const r = await require('./_agendas').resolveError(parseInt(body.id, 10) || 0, !!body.all);
-      await audit(me.e, 'agenda_resolve', null, {id: body.id || null, all: !!body.all, resolved: r.resolved});
+      const id = body.all ? 0 : requirePosInt(body.id, 'error id');
+      const r = await require('./_agendas').resolveError(id, !!body.all);
+      await audit(me.e, 'agenda_resolve', null, {id: id || null, all: !!body.all, resolved: r.resolved});
       return r;
     }
     case 'agenda_run': {
@@ -353,16 +370,25 @@ module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Robots-Tag', 'noindex');
   const action = String((req.query || {}).action || '');
-  if (!process.env.ALERTS_SECRET || !hasDb()) return res.status(500).json({error: 'Admin isn’t configured on this deployment.'});
+  if (!configured()) return res.status(500).json({error: 'Admin isn’t configured on this deployment.'});
 
   if (action === 'login' && req.method === 'POST') {
     const ip = ipOf(req), now = Date.now();
-    const recent = (loginHits.get(ip) || []).filter(t => now - t < 600e3); recent.push(now); loginHits.set(ip, recent);
-    if (recent.length > 5) return res.status(429).json({error: 'Too many sign-in attempts. Try again in a few minutes.'});
-    const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
+    const ipRl = await rateLimit('admin_login_ip', sha256('ip|' + ip).slice(0, 24), 600, 5);
+    if (!ipRl.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, ipRl.retryAfter || 60)));
+      return res.status(429).json({error: 'Too many sign-in attempts. Try again in a few minutes.'});
+    }
+    let b;
+    try { b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}; }
+    catch (e) { return res.status(400).json({error: 'The request body isn’t valid JSON.'}); }
     const email = String(b.email || '').trim().toLowerCase();
+    const sameResp = {ok: true, message: 'If that address can sign in, a link is on its way.'};
+    if (!email || !email.includes('@')) return res.status(200).json(sameResp);
+    const emailRl = await rateLimit('admin_login_email', sha256('email|' + email).slice(0, 24), 900, 3);
+    if (!emailRl.allowed) return res.status(200).json(sameResp);
     if (admins().includes(email)) {
-      const tok = makeToken({kind: 'login', e: email, n: crypto.randomBytes(9).toString('base64url'), exp: now + 15 * 60e3});
+      const tok = makeToken({kind: 'login', e: email, n: crypto.randomBytes(16).toString('base64url'), exp: now + 15 * 60e3});
       const link = `${SITE}/api/admin?action=verify&t=${encodeURIComponent(tok)}`;
       const key = process.env.RESEND_FULL_KEY || process.env.RESEND_API_KEY;
       const m = adminSignInEmail(link);
@@ -370,7 +396,7 @@ module.exports = async (req, res) => {
       if (!r.ok) console.error('admin login email', r.status, JSON.stringify(r.body));
       await audit(email, 'login_requested', null, {ok: r.ok}).catch(() => {});
     }
-    return res.status(200).json({ok: true, message: 'If that address can sign in, a link is on its way.'});
+    return res.status(200).json(sameResp);
   }
   // The emailed link opens a confirm page; only pressing its button (a POST) signs in. Email security scanners
   // (Microsoft Defender Safe Links and others) open links before you do, and would otherwise use up the one-time link.
@@ -391,17 +417,35 @@ module.exports = async (req, res) => {
   if (action === 'verify' && req.method === 'POST') {
     const b = typeof req.body === 'string' ? Object.fromEntries(new URLSearchParams(req.body)) : req.body || {};
     const t = readToken(b.t);
-    const fail = () => { res.setHeader('Location', '/admin?signin=expired'); return res.status(303).end(); };
-    if (!t || t.kind !== 'login' || !admins().includes(t.e)) return fail();
-    const used = await q(`select 1 from apiadmin.audit where action = 'login' and detail->>'nonce' = $1`, [t.n]);
-    if (used.length) return fail();
+    const fail = (status = 401) => {
+      if (String((req.headers || {}).accept || '').includes('text/html')) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        return res.status(status).send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Sign in · BayCounty.me admin</title><link rel="stylesheet" href="/assets/site.css"></head><body><div class="b"><h1>This link has expired</h1><p>Sign-in links last 15 minutes and work once.</p><a class="btn" href="/admin">Get a new link</a></div></body></html>`);
+      }
+      return res.status(status).json({error: 'This sign-in link has already been used or has expired.'});
+    };
+    if (!t || t.kind !== 'login' || !t.n || !admins().includes(t.e)) return fail(401);
+    const consumed = await q(
+      `insert into apiadmin.login_nonces (nonce, email) values ($1, $2) on conflict (nonce) do nothing returning nonce`,
+      [String(t.n), t.e],
+    );
+    if (!consumed.length) return fail(401);
     await audit(t.e, 'login', null, {nonce: t.n});
-    setCookie(res, makeToken({kind: 'session', e: t.e, exp: Date.now() + SESSION_HOURS * 3600e3}), SESSION_HOURS * 3600);
+    const created = await createSession(t.e, (req.headers || {})['user-agent']);
+    if (!created) return fail(403);
+    setCookie(res, created.token, SESSION_HOURS * 3600);
     res.setHeader('Location', '/admin'); return res.status(303).end();
   }
-  if (action === 'logout') { setCookie(res, '', 0); return res.status(200).json({ok: true}); }
+  if (action === 'logout') {
+    if (req.method !== 'POST') return res.status(405).json({error: 'Use POST.'});
+    if (req.headers['x-bcm-admin'] !== '1') return res.status(403).json({error: 'Missing admin header.'});
+    await revokeSession(req);
+    setCookie(res, '', 0);
+    return res.status(200).json({ok: true});
+  }
 
-  const me = session(req);
+  const me = await session(req);
   if (!me) return res.status(401).json({error: 'Sign in first.'});
   if (req.method === 'POST' && req.headers['x-bcm-admin'] !== '1') return res.status(403).json({error: 'Missing admin header.'});
   try {
